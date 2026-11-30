@@ -12,7 +12,7 @@ This repository hosts open-source Agent Skills developed for the Bohrium Playgro
 - `submissions/reading-15-kg` — **阅读15｜文献知识图谱构建** (`literature-kg-builder`)
 
 ### Writing Track
-- *(In progress)*
+- `submissions/writing-02-polish` — **写作02｜学术语言润色** (`academic-language-polisher`)
 
 ## Usage
 Each Skill directory under `submissions/` is self-contained with a `SKILL.md` entrypoint, deterministic Python helper scripts, schema/troubleshooting references, and minimal illustrative examples.

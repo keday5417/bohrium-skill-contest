@@ -1,0 +1,9 @@
+tasks/
+collab/
+*.zip
+__pycache__/
+*.pyc
+.DS_Store
+*.env
+*.log
+tmp/

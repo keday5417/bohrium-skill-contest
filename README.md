@@ -1,0 +1,14 @@
+# Bohrium AI Product Arena — ZZU Campus Challenge (Season 1)
+
+This repository hosts open-source Agent Skills developed for the Bohrium Playground **AI 文献阅读与学术写作** campus challenge (`Zhengzhou University`, Season 1).
+
+## Submissions
+
+### Reading Track
+- `submissions/reading-01-pdf-parse` — **阅读01｜文献文档解析** (`literature-pdf-parser`)
+
+### Writing Track
+- *(In progress)*
+
+## Usage
+Each Skill directory under `submissions/` is self-contained with a `SKILL.md` entrypoint, deterministic Python helper scripts, schema/troubleshooting references, and minimal illustrative examples.

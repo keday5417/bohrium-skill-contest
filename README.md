@@ -13,6 +13,7 @@ This repository hosts open-source Agent Skills developed for the Bohrium Playgro
 
 ### Writing Track
 - `submissions/writing-02-polish` — **写作02｜学术语言润色** (`academic-language-polisher`)
+- `submissions/writing-04-citations` — **写作04｜参考文献与引用管理** (`academic-citation-manager`)
 
 ## Usage
 Each Skill directory under `submissions/` is self-contained with a `SKILL.md` entrypoint, deterministic Python helper scripts, schema/troubleshooting references, and minimal illustrative examples.

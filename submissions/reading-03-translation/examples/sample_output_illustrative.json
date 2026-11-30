@@ -1,0 +1,71 @@
+{
+  "example_notice": "ILLUSTRATIVE EXAMPLE — NOT FORMAL CASE OUTPUT",
+  "case_id": "illustrative-translation",
+  "status": "success",
+  "sources": [
+    {
+      "source_id": "S01",
+      "path": "/input/notes.md",
+      "filename": "notes.md",
+      "format": "md",
+      "sha256": "396204f8813b9f8352a165da37e346e81a00b93b03defe5889106649e5389764",
+      "bytes": 102
+    }
+  ],
+  "source_lang": "en",
+  "target_lang": "zh",
+  "title": "示踪剂扩散",
+  "translations": [
+    {
+      "kind": "title",
+      "section": "Front matter",
+      "source_text": "Tracer diffusion",
+      "cross_page_merged": false,
+      "translation_rationale_needed": true,
+      "extraction_confidence": 1.0,
+      "unit_id": "S01:u0001",
+      "source_id": "S01",
+      "paragraph_index": 1,
+      "source_lang": "en",
+      "source_sentences": ["Tracer diffusion"],
+      "translation": "示踪剂扩散",
+      "translation_state": "translated",
+      "rationale": "采用锁定的现象名称。",
+      "qualifier_reviews": {},
+      "translation_uncertainty": []
+    },
+    {
+      "kind": "paragraph",
+      "section": "Front matter",
+      "source_text": "The tracer diffusion experiment used 2.5 mL of buffer [1]. No drift was detected.",
+      "cross_page_merged": false,
+      "translation_rationale_needed": true,
+      "extraction_confidence": 1.0,
+      "unit_id": "S01:u0002",
+      "source_id": "S01",
+      "paragraph_index": 2,
+      "source_lang": "en",
+      "source_sentences": [
+        "The tracer diffusion experiment used 2.5 mL of buffer [1].",
+        "No drift was detected."
+      ],
+      "translation": "示踪剂扩散实验使用了 2.5 mL 缓冲液 [1]。未检测到漂移。",
+      "translation_state": "translated",
+      "rationale": "保留体积与引用；未检测到限定观测结果。",
+      "qualifier_reviews": {},
+      "translation_uncertainty": []
+    }
+  ],
+  "artifacts": {
+    "alignment_md": "bilingual_alignment.md",
+    "alignment_json": "bilingual_alignment.json",
+    "glossary": "glossary.json",
+    "audit": "translation_audit.json"
+  },
+  "uncertainty": [],
+  "change_records": [
+    {"action": "prepare", "unit_count": 2},
+    {"action": "assemble", "translated_count": 2, "error_count": 0, "warning_count": 0}
+  ],
+  "handoff_points": []
+}

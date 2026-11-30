@@ -6,6 +6,7 @@ This repository hosts open-source Agent Skills developed for the Bohrium Playgro
 
 ### Reading Track
 - `submissions/reading-01-pdf-parse` — **阅读01｜文献文档解析** (`literature-pdf-parser`)
+- `submissions/reading-03-translation` — **阅读03｜文献翻译** (`literature-translation-aligner`)
 
 ### Writing Track
 - *(In progress)*

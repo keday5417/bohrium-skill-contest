@@ -1,0 +1,324 @@
+{
+  "example_notice": "ILLUSTRATIVE EXAMPLE — NOT FORMAL CASE OUTPUT",
+  "case_id": "sensor",
+  "status": "success",
+  "sources": [
+    {
+      "source_id": "source-1",
+      "path": "sensor.md",
+      "format": "md",
+      "sha256": "c27910a0fadfa13d4235207ce60f4dbcc0c6732a57c7951ee579327410ea81ba",
+      "bytes": 557,
+      "title": "Sensor Offset Check",
+      "abstract": null,
+      "publication_identity": {
+        "type": "technical_report",
+        "basis": "source_clues",
+        "doi": null,
+        "arxiv_ids": [],
+        "evidence": [
+          {
+            "clue": "Publication type: technical report.",
+            "location": {
+              "source_id": "source-1",
+              "section_id": "s001",
+              "paragraph_index": 2,
+              "locator": "L3",
+              "kind": "paragraph"
+            }
+          }
+        ],
+        "candidate_types": [
+          "technical_report"
+        ]
+      }
+    }
+  ],
+  "title": "Sensor Offset Check",
+  "abstract": null,
+  "uncertainty": [],
+  "change_records": [
+    {
+      "step": "extract_structure",
+      "detail": "按实际材料建立索引并记录 SHA-256"
+    },
+    {
+      "step": "build_and_verify_notes",
+      "detail": "组装笔记、核对锚点及契约"
+    }
+  ],
+  "handoff_points": [],
+  "artifacts": {
+    "structured_notes": "structured_notes.md",
+    "paper_card": "paper_card.json",
+    "knowledge_points": "knowledge_points.json",
+    "notes_verification": "notes_verification.json"
+  },
+  "section_summaries": [
+    {
+      "source_id": "source-1",
+      "section_id": "s002",
+      "summary": "同一探头用相同的 10 个恒温样本比较校准前后。校准时从读数扣除固定偏移。",
+      "transition": "设置为结果节提供比较基线。",
+      "anchors": [
+        {
+          "source_id": "source-1",
+          "section_id": "s002",
+          "paragraph_index": 1,
+          "locator": "L7",
+          "kind": "paragraph"
+        },
+        {
+          "source_id": "source-1",
+          "section_id": "s002",
+          "paragraph_index": 2,
+          "locator": "L9",
+          "kind": "paragraph"
+        }
+      ],
+      "evidence_level": "observed_fact",
+      "section_title": "Setup",
+      "section_number": "1",
+      "section_level": 2,
+      "parent_section_id": "s001"
+    },
+    {
+      "source_id": "source-1",
+      "section_id": "s003",
+      "summary": "平均绝对误差由 2.0 °C 降至 1.3 °C，变温条件的效果尚未评估。",
+      "transition": "把校准前后比较落到误差指标及适用边界。",
+      "anchors": [
+        {
+          "source_id": "source-1",
+          "section_id": "s003",
+          "paragraph_index": 1,
+          "locator": "L13",
+          "kind": "paragraph"
+        },
+        {
+          "source_id": "source-1",
+          "section_id": "s003",
+          "paragraph_index": 2,
+          "locator": "L15",
+          "kind": "paragraph"
+        }
+      ],
+      "evidence_level": "observed_fact",
+      "section_title": "Results",
+      "section_number": "2",
+      "section_level": 2,
+      "parent_section_id": "s001"
+    }
+  ],
+  "paper_card": {
+    "source_id": "source-1",
+    "research_question": {
+      "description": "扣除固定偏移能否改善探头读数？",
+      "input": "相同的 10 个恒温样本",
+      "failure_phenomenon": "校准前读数有绝对误差",
+      "impact": "温度读数偏离基准",
+      "anchors": [
+        {
+          "source_id": "source-1",
+          "section_id": "s002",
+          "paragraph_index": 1,
+          "locator": "L7",
+          "kind": "paragraph"
+        },
+        {
+          "source_id": "source-1",
+          "section_id": "s003",
+          "paragraph_index": 1,
+          "locator": "L13",
+          "kind": "paragraph"
+        }
+      ]
+    },
+    "data_conditions": {
+      "data": "同一探头校准前后的台架读数",
+      "conditions": "环境温度固定",
+      "sample_size": "10 个样本",
+      "period": "原文未报告",
+      "anchors": [
+        {
+          "source_id": "source-1",
+          "section_id": "s002",
+          "paragraph_index": 1,
+          "locator": "L7",
+          "kind": "paragraph"
+        },
+        {
+          "source_id": "source-1",
+          "section_id": "s003",
+          "paragraph_index": 2,
+          "locator": "L15",
+          "kind": "paragraph"
+        }
+      ]
+    },
+    "prior_methods": [
+      {
+        "assumption": "直接使用未校准探头读数",
+        "mechanism_gap": "原读数缺少固定偏移修正",
+        "anchors": [
+          {
+            "source_id": "source-1",
+            "section_id": "s002",
+            "paragraph_index": 1,
+            "locator": "L7",
+            "kind": "paragraph"
+          },
+          {
+            "source_id": "source-1",
+            "section_id": "s002",
+            "paragraph_index": 2,
+            "locator": "L9",
+            "kind": "paragraph"
+          }
+        ]
+      }
+    ],
+    "method_mechanisms": {
+      "existing_components": [
+        {
+          "text": "保留台架探头和读数链。",
+          "anchors": [
+            {
+              "source_id": "source-1",
+              "section_id": "s002",
+              "paragraph_index": 1,
+              "locator": "L7",
+              "kind": "paragraph"
+            }
+          ],
+          "evidence_level": "observed_fact"
+        }
+      ],
+      "new_mechanisms": [
+        {
+          "text": "从原始读数扣除固定偏移。",
+          "anchors": [
+            {
+              "source_id": "source-1",
+              "section_id": "s002",
+              "paragraph_index": 2,
+              "locator": "L9",
+              "kind": "paragraph"
+            }
+          ],
+          "evidence_level": "observed_fact"
+        }
+      ]
+    },
+    "key_experiments": [
+      {
+        "question": "固定偏移校准能否降低读数误差？",
+        "data_source": "台架恒温样本",
+        "baseline": "校准前读数",
+        "evaluation_unit": "温度样本",
+        "metric": "平均绝对误差（°C）",
+        "budget": "同一组 10 个样本，耗时未报告",
+        "result": "2.0 °C 降至 1.3 °C",
+        "reason_selected": "同样本对照直接回答校准问题。",
+        "anchors": [
+          {
+            "source_id": "source-1",
+            "section_id": "s002",
+            "paragraph_index": 1,
+            "locator": "L7",
+            "kind": "paragraph"
+          },
+          {
+            "source_id": "source-1",
+            "section_id": "s003",
+            "paragraph_index": 1,
+            "locator": "L13",
+            "kind": "paragraph"
+          }
+        ]
+      }
+    ],
+    "conclusions": [
+      {
+        "text": "样本内校准降低平均绝对误差。",
+        "anchors": [
+          {
+            "source_id": "source-1",
+            "section_id": "s003",
+            "paragraph_index": 1,
+            "locator": "L13",
+            "kind": "paragraph"
+          },
+          {
+            "source_id": "source-1",
+            "section_id": "s003",
+            "paragraph_index": 2,
+            "locator": "L15",
+            "kind": "paragraph"
+          }
+        ],
+        "evidence_level": "observed_fact",
+        "preconditions": [
+          "同一探头",
+          "恒温",
+          "10 个样本"
+        ]
+      }
+    ],
+    "limitations": {
+      "author_acknowledged": [
+        {
+          "text": "未评估变温表现。",
+          "anchors": [
+            {
+              "source_id": "source-1",
+              "section_id": "s003",
+              "paragraph_index": 2,
+              "locator": "L15",
+              "kind": "paragraph"
+            }
+          ],
+          "evidence_level": "observed_fact"
+        }
+      ],
+      "reader_observed": [],
+      "unverified_hypothesis": []
+    },
+    "open_verification_questions": [
+      {
+        "text": "变温条件下仍有误差下降吗？",
+        "anchors": [
+          {
+            "source_id": "source-1",
+            "section_id": "s003",
+            "paragraph_index": 2,
+            "locator": "L15",
+            "kind": "paragraph"
+          }
+        ]
+      }
+    ]
+  },
+  "additional_paper_cards": [],
+  "knowledge_points": [
+    {
+      "term": "固定偏移校准",
+      "aliases": [
+        "offset calibration"
+      ],
+      "kind": "method",
+      "definition": "从原始探头读数扣除固定偏移。",
+      "context": "示例台架试验",
+      "evidence_level": "observed_fact",
+      "anchors": [
+        {
+          "source_id": "source-1",
+          "section_id": "s002",
+          "paragraph_index": 2,
+          "locator": "L9",
+          "kind": "paragraph"
+        }
+      ]
+    }
+  ]
+}

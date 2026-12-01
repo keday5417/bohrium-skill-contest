@@ -54,3 +54,5 @@ python3 scripts/verify_translation.py --case-json /tmp/demo/input/case.json \
 PDF 文字层可能有粘连、断行、页眉、脚注和跨栏顺序问题。准备脚本以物理页和可读块建立索引，靠原页确认语义段落和阅读顺序。pdftotext 缺失时会记录 pdftotext_unavailable，空页记录 pdf_page_no_text。视觉核对或 OCR 由 Agent 根据现场工具处理，记录页、来源和置信不足的字符。后续增补使用同一轮提取的单元 ID，重切分后重新确认全部对照关系。
 
 保护标记检查适合找明显丢失，术语检查适合找词面漂移。术语候选来自英文词频，任何语种的锁定项都由 Agent 读原文确定。单位缩写的等价翻译、上下标、语序、替代引用方式和限定关系须逐句核验。同一装载材料、页范围、提取工具版本和模式下才可比较单元 ID。更新脚本时复跑正向、契约异常及警告路径，记录原始输入类型和版本，使用 [复核表](references/translation_rubric_and_failure_modes.md) 采集对照数据。
+
+- Version note: `v2.0.1` — clean re-package after upstream Harbor evaluation infrastructure error.

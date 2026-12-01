@@ -32,13 +32,13 @@ ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
-mkdir -p /tmp/r01v3_test/benchmark
-export TMPDIR=/tmp/r01v3_test/benchmark TMP=/tmp/r01v3_test/benchmark TEMP=/tmp/r01v3_test/benchmark
+mkdir -p /tmp/r01v4_test/benchmark
+export TMPDIR=/tmp/r01v4_test/benchmark TMP=/tmp/r01v4_test/benchmark TEMP=/tmp/r01v4_test/benchmark
 python3 - <<'PY'
 from pathlib import Path
 import fitz
 
-root = Path("/tmp/r01v3_test/benchmark")
+root = Path("/tmp/r01v4_test/benchmark")
 doc = fitz.open()
 page = doc.new_page(width=612, height=792)
 
@@ -99,14 +99,14 @@ PY
 对照有两个层次。第一层是软件工程对照，直接比较固定版本 Poppler 文本顺序与 Skill 工作表。第二层是 Agent 对照，要求同模型、同题目、同原件、同预算，分别运行基础 Agent 与加载 Skill 的 Agent。两种对照应分别标注条件和结果。
 
 ```bash
-pdftotext -enc UTF-8 -layout /tmp/r01v3_test/benchmark/layout-fixture.pdf /tmp/r01v3_test/benchmark/baseline.txt
-python3 scripts/parse_pdf_pro.py --input /tmp/r01v3_test/benchmark/layout-fixture.pdf \
-  --work-dir /tmp/r01v3_test/benchmark/work --render-pages all --ocr
+pdftotext -enc UTF-8 -layout /tmp/r01v4_test/benchmark/layout-fixture.pdf /tmp/r01v4_test/benchmark/baseline.txt
+python3 scripts/parse_pdf_pro.py --input /tmp/r01v4_test/benchmark/layout-fixture.pdf \
+  --work-dir /tmp/r01v4_test/benchmark/work --render-pages all --ocr
 ```
 
 基线页依据换页符分割。匹配时只用页面范围内唯一的原行标识，测试中明确处理连字符、换行和软空格。字符指标可使用受限的 Unicode 规范化，但保留全部原始评分数据。表格应按单元格读取，基线若没有格框能力，应记录该能力缺失或先固定同一人工填格方法，再进行对照。长文档记录首次可用底稿、最终质量与两者间人工步骤的时间。
 
-压力可按相同生成种子将双栏切换推到页高 1/4，缩小栏沟，把同高度的两行错开 8–15 点。另用物理页旋转、连页重复表头、带原生脚注的扫描图像、无 OCR 语言、路径缺失、包装型契约和对象闭合检查回退。每个条件记录安装差异，并在同样输入上至少运行三次。预处理只允许在测试工作区保存副本。
+压力可按相同生成种子将双栏切换推到页高 1/4，缩小栏沟，把同高度的两行错开 8–15 点。另用物理页旋转、连页重复表头、带原生脚注的扫描图像、无 OCR 语言、路径缺失、包装型契约、领域附加字段和告警退出码。每个条件记录安装差异，并在同样输入上至少运行三次。预处理只允许在测试工作区保存副本。
 
 ## 4. 可以复算的指标
 

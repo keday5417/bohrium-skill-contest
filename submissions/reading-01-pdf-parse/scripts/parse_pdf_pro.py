@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,8 @@ import xml.etree.ElementTree as ET
 
 HARBOR = Path("/app/work")
 PROTECTED = (Path("/app/output"), Path("/input"))
+WORK_PRODUCTS = ("parsed_structure.json", "parsed_document.md",
+                 "contract_summary.json", "tables_and_issues_digest.md")
 BAD_GLYPH = re.compile(r"[\ufffd\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]|\(cid:\d+\)", re.I)
 HEADING = re.compile(r"abstract|introduction|(?:materials and )?methods|results|discussion|conclusions?|references|acknowledg(?:e)?ments|appendix(?:\s+\w+)?|摘要|引言|方法|结果|讨论|结论|参考文献", re.I)
 CAPTION = re.compile(r"^(fig(?:ure)?\.?|table|图|表)\s*([A-Z]?\d+(?:[.\-]\d+)*[a-z]?)\b", re.I)
@@ -27,11 +30,108 @@ MATERIAL = {"pdf", "pdfs", "pdf_path", "pdf_paths", "input_file", "input_files",
 LOCATOR = {"path", "file", "uri", "url", "file_path", "filepath", "local_path", "relative_path", "absolute_path", "mount_path"}
 SUFFIXES = {".pdf", ".md", ".txt", ".xml", ".json"}
 
+TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
+ARTIFACT_FIELDS = ("output_path", "result_path", "file", "files", "filename",
+                   "artifacts", "output_files", "required_artifacts", "deliverables")
+ANNOTATIONS = {"title", "description", "$comment", "$schema", "default", "examples", "format",
+               "deprecated", "readOnly", "writeOnly", "example"}
+RULES = {"properties", "required", "additionalProperties", "items", "type", "const", "enum",
+         "minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties",
+         "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern", "uniqueItems",
+         "anyOf", "oneOf", "allOf", "not"}
+WRAPPERS = ("schema", "json_schema", "result_schema", "result", "fields",
+            "required_fields", "required_keys", "output_fields")
+
+def strict_json(text):
+    def pairs(items):
+        result = {}
+        for key, value in items:
+            if key in result:
+                raise ValueError("Duplicate JSON key")
+            result[key] = value
+        return result
+
+    def finite(number):
+        value = float(number)
+        if not math.isfinite(value):
+            raise ValueError("Non-finite JSON number")
+        return value
+    return json.loads(text, object_pairs_hook=pairs, parse_float=finite, parse_constant=finite)
+
+def declared_schema(spec, root=False):
+    """Convert required-name lists and direct field maps. Preserve schema property names."""
+    if isinstance(spec, list) and spec and all(isinstance(key, str) and key for key in spec):
+        return {"type": "object", "required": spec}
+    if not root and (spec is None or spec == {} or isinstance(spec, str)):
+        return {"type": spec} if isinstance(spec, str) and spec in TYPES else True
+    if type(spec) is bool or spec == {}:
+        return spec
+    if not isinstance(spec, dict):
+        raise ValueError("Empty or unsupported output contract")
+    if root:
+        metadata = set(contract_paths(spec)) | {"notes", "instructions"}
+        spec = {key: value for key, value in spec.items() if key not in metadata}
+        if not spec:
+            return {}
+        wrappers = [key for key in WRAPPERS if key in spec and isinstance(spec[key], (dict, list))]
+        structural = spec.keys() & (RULES - {"required"})
+        if wrappers and not structural:
+            clauses = [declared_schema(spec[key], True) for key in wrappers]
+            if "required" in spec:
+                clauses.append({"required": spec["required"]})
+            fields = {key: value for key, value in spec.items() if key not in {*wrappers, *ANNOTATIONS, "required"}}
+            if fields:
+                clauses.append(declared_schema(fields, True))
+            return {"type": "object", "allOf": clauses}
+    if (spec.keys() & (RULES - {"required"}) or any(key.startswith("$") for key in spec) or
+            isinstance(spec.get("required"), list) and set(spec) <= ANNOTATIONS | {"required"}
+            and not any(name in spec for name in spec["required"] if isinstance(name, str))):
+        return spec
+    fields, required = {}, spec.get("required", []).copy() if isinstance(spec.get("required"), list) else []
+    for name, field in spec.items():
+        if name == "required" and isinstance(field, list):
+            continue
+        if isinstance(field, dict) and type(field.get("required")) is bool:
+            if field["required"]:
+                required.append(name)
+            field = {key: val for key, val in field.items() if key != "required"}
+            fields[name] = declared_schema(field)
+        else:
+            fields[name] = declared_schema(field)
+            required += [name] if "required" not in spec else []
+    return {"type": "object", "properties": fields, "required": required}
+
+def contract_paths(spec):
+    """Read explicitly named files from a contract envelope, excluding schema fields."""
+    if not isinstance(spec, dict):
+        return {}
+
+    def paths(value):
+        if isinstance(value, str):
+            if (not re.search(r'[\r\n<>*?\[\]]|://', value) and value == value.strip()
+                    and (" " not in value or "/" in value)
+                    and re.search(r'\.[A-Za-z][A-Za-z0-9]{0,9}$', value)):
+                yield value
+        elif isinstance(value, list):
+            for entry in value:
+                yield from paths(entry)
+        elif isinstance(value, dict) and value.get("required") is not False:
+            for name in ("path", "output_path", "file_path", "file", "filename"):
+                yield from paths(value.get(name))
+
+    return {key: found for key in ARTIFACT_FIELDS if (found := list(dict.fromkeys(paths(spec.get(key)))))}
+
+def path_within(path, root):
+    # macOS workspaces can resolve differently cased aliases on a case-insensitive volume.
+    if os.sys.platform == "darwin":
+        path, root = Path(str(path).casefold()), Path(str(root).casefold())
+    return path.is_relative_to(root)
+
 def work_directory(destination):
     requested = Path(os.path.abspath(destination))
     path = Path(os.path.realpath(destination))
-    if any(requested.is_relative_to(root) or path.is_relative_to(root)
-           or path.is_relative_to(Path(os.path.realpath(root))) for root in PROTECTED):
+    if any(path_within(candidate, boundary) for candidate in (requested, path)
+           for root in PROTECTED for boundary in (root, root.resolve())):
         raise ValueError("Work directory must stay outside /app/output and /input")
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -51,10 +151,19 @@ def run(work, *command, data=None):
     return subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           cwd=work, env=env, check=True, timeout=45).stdout
 
-def input_paths(args):
+def read_source(path):
+    resolved = path.resolve()
+    output = PROTECTED[0]
+    if any(path_within(candidate, root / "result.json")
+           for candidate in (path.absolute(), resolved) for root in (output, output.resolve())):
+        raise ValueError("Final result is outside parser scope")
+    return resolved.read_bytes()
+
+def input_paths(args, case):
     if args.input:
-        return list(dict.fromkeys(path.resolve() for path in args.input)), []
-    case = json.loads(args.case.read_text(encoding="utf-8-sig"))
+        return list(dict.fromkeys(path.absolute() for path in args.input)), []
+    if case is None:
+        return [], [{"code": "case_unavailable"}]
     found, issues, declared = [], [], []
     def visit(node, active=False):
         if isinstance(node, dict):
@@ -73,13 +182,13 @@ def input_paths(args):
     visit(case)
     root = args.case.resolve().parent
     for name, local in dict.fromkeys(declared):
-        path = (root / name).resolve()
+        path = root / name
         if local and path.is_file():
             found.append(path)
         else:
             issues.append({"code": "declared_material_unavailable", "material_index": len(found) + len(issues) + 1})
     if not declared:
-        candidates = sorted({path.resolve() for path in root.rglob("*") if path.is_file() and path.suffix.lower() == ".pdf"})
+        candidates = sorted({path for path in root.rglob("*") if path.is_file() and path.suffix.lower() == ".pdf"})
         if len(candidates) == 1:
             found = candidates
             issues.append({"code": "source_discovered_verify_scope"})
@@ -132,14 +241,35 @@ def poppler(path, work):
         return [(float(page.attrib["width"]), float(page.attrib["height"]),
                  [line([span("".join(w.itertext()), box, size=box[3] - box[1]) for w in row.findall("{*}word") for box in (bounds(w),)], "poppler_bbox", " ")
                   for row in page.iterfind(".//{*}line") if row.find("{*}word") is not None], 0)
-                for page in tree.iterfind(".//{*}page") if "width" in page.attrib]
+                for page in tree.iterfind(".//{*}page")]
     except (OSError, subprocess.SubprocessError, ET.ParseError, KeyError, ValueError):
-        raw = run(work, "pdftotext", "-enc", "UTF-8", "-layout", str(path), "-").decode()
-        pages = raw.split("\f")
-        if raw.endswith("\f"):
-            pages.pop()
-        return [(None, None, [{"text": row, "bbox": None, "spans": [], "method": "poppler_layout", "kind": "text"}
-                              for row in page.splitlines() if row.strip()], 0) for page in pages]
+        pass
+    try:
+        tree = ET.fromstring(run(work, "pdftohtml", "-q", "-xml", "-i", "-stdout", "-zoom", "1",
+                                 "-noroundcoord", "-nomerge", "-enc", "UTF-8", str(path)))
+        pages = []
+        for number, page in enumerate(tree.findall("page"), 1):
+            if int(page.attrib["number"]) != number:
+                raise ValueError("Nonconsecutive Poppler page index")
+            fonts = {entry.attrib["id"]: entry.attrib for entry in page.findall("fontspec")}
+            blocks = []
+            for row in page.findall("text"):
+                x, y, width, height = (float(row.attrib[key]) for key in ("left", "top", "width", "height"))
+                font = fonts.get(row.get("font"), {})
+                part = span("".join(row.itertext()), (x, y, x + width, y + height),
+                            size=float(font.get("size", height)), font=font.get("family"))
+                blocks.append(line([part], "poppler_html"))
+            pages.append((float(page.attrib["width"]), float(page.attrib["height"]), blocks, 0))
+        if pages:
+            return pages
+    except (OSError, subprocess.SubprocessError, ET.ParseError, KeyError, ValueError):
+        pass
+    raw = run(work, "pdftotext", "-enc", "UTF-8", "-layout", str(path), "-").decode()
+    pages = raw.split("\f")
+    if raw.endswith("\f") or not raw:
+        pages.pop()
+    return [(None, None, [{"text": row, "bbox": None, "spans": [], "method": "poppler_layout", "kind": "text"}
+                          for row in page.splitlines() if row.strip()], 0) for page in pages]
 
 def intersection(a, b):
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
@@ -197,7 +327,7 @@ def classify(item, height, typical, repeated):
         item["level"] = min(6, numbered.group(1).count(".") + 2) if numbered else (1 if size > typical * 1.45 else 2)
         return "heading_candidate"
     return "text"
-def order(items, width):
+def order(items, width, page):
     if not width or not items:
         return items
     # A gutter needs several persistent, horizontally separated lines on both sides.
@@ -220,6 +350,8 @@ def order(items, width):
         if len(cuts) < 2 and all(abs(x - prior) > width * .21 for prior in cuts):
             cuts.append(x)
     cuts.sort()
+    if cuts:
+        page["gutter_candidates"] = cuts
     ordered, pending = [], []
     xy = lambda b: (b["bbox"][1], b["bbox"][0])
     for item in sorted(items, key=xy):
@@ -233,7 +365,7 @@ def order(items, width):
         else:
             pending.append(item)
     return ordered + sorted(pending, key=lambda b: (b["column"], *xy(b)))
-def preview(path, page, number, work, args, scan, record):
+def preview(path, page, number, work, args, ocr_requested, record):
     try:
         try:
             png = page.get_pixmap(dpi=args.dpi, alpha=False).tobytes("png") if page is not None else b""
@@ -251,7 +383,7 @@ def preview(path, page, number, work, args, scan, record):
     except (OSError, ValueError, RuntimeError, struct.error, subprocess.SubprocessError) as exc:
         record["flags"].append("preview_unavailable:" + type(exc).__name__)
         return []
-    if not (args.ocr and scan):
+    if not ocr_requested:
         return []
     try:
         tsv = run(work, "tesseract", "stdin", "stdout", "-l", args.lang, "--psm", str(args.psm), "tsv", data=png)
@@ -311,6 +443,8 @@ def pdf_pages(path, work, args, doc):
                     page["flags"].append("poppler_unavailable:" + type(exc).__name__)
             width, height, blocks, rotation = max(layers, key=lambda layer: (
                 bool(layer[2]), not any(BAD_GLYPH.search(b["text"]) for b in layer[2])), default=(None, None, [], 0))
+            if any(BAD_GLYPH.search(b["text"]) for layer in layers for b in layer[2]):
+                page["flags"].append("glyph_review_required")
             if not width:
                 page["flags"].append("coordinates_unavailable")
             chars = sum(sum(char.isalnum() for char in b["text"]) for b in blocks)
@@ -321,15 +455,22 @@ def pdf_pages(path, work, args, doc):
             visual_width, visual_height = (height, width) if rotation % 180 else (width, height)
             page.update(width=width, height=height, visual_width=visual_width, visual_height=visual_height,
                         rotation=rotation, native_chars=chars, scanned_candidate=scan)
-            render = args.render_pages == "all" or scan and (args.render_pages == "scan" or args.ocr)
+            ocr_requested = args.ocr and (scan or args.pages is not None)
+            render = args.render_pages == "all" or scan and args.render_pages == "scan" or ocr_requested
             if render and (args.pages is None or index + 1 in args.pages):
                 fitz_page = readers["fitz"][index] if "fitz" in readers else None
-                ocr = preview(path, fitz_page, index + 1, work, args, scan, page)
-                if ocr:
+                ocr = preview(path, fitz_page, index + 1, work, args, ocr_requested, page)
+                if ocr and scan:
                     page["native_low_text"] = blocks
                     blocks = ocr
                     page["flags"].append("ocr_review_required")
                     tables = []  # OCR uses visual space and cannot establish cell ownership.
+                elif ocr:
+                    for number, block in enumerate(ocr, 1):
+                        block.update(source_id=page["source_id"], page=page["page"],
+                                     block_id=f"{page['source_id']}:p{page['page']:04d}:ocr{number:04d}")
+                    page["ocr_alternative_blocks"] = ocr
+                    page["flags"].append("ocr_alternative_review")
             present = [b for b in blocks if b["text"].strip() and not (b["bbox"] and
                        any(intersection(b["bbox"], t["bbox"]) > .8 * area(b["bbox"]) for t in tables))]
             page["blocks"] = present + tables
@@ -352,9 +493,13 @@ def structure(doc):
         body = [b for b in blocks if b["bbox"] and b["kind"] != "running_margin"]
         rest = [b for b in blocks if not b["bbox"] or b["kind"] == "running_margin"]
         # Without coordinates, preserve engine order. OCR anchors use visual coordinates.
-        page["blocks"] = order(body, page["visual_width"] if "ocr_review_required" in page["flags"] else page["width"]) + rest
+        width = page["visual_width"] if "ocr_review_required" in page["flags"] else page["width"]
+        page["blocks"] = order(body, width, page) + rest
         for number, block in enumerate(page["blocks"], 1):
             block.update(source_id=doc["source_id"], page=page["page"], block_id=f"{doc['source_id']}:p{page['page']:04d}:b{number:04d}")
+            if block["kind"] == "table" and any(BAD_GLYPH.search(cell["text"]) for cell in block["cells"]):
+                if "glyph_review_required" not in page["flags"]:
+                    page["flags"].append("glyph_review_required")
 def markdown(documents):
     def cell(value):
         return "" if value is None else value.replace("\\", "\\\\").replace("|", "\\|").replace("\n", "<br>")
@@ -376,9 +521,92 @@ def markdown(documents):
             out += ["### Unpaged auxiliary source", "", doc["unpaged_text"], ""]
     return ("\n".join(out) + "\n").encode()
 
+def contract_summary(case, task_text):
+    spec = case.get("output_contract") if case else None
+
+    def required(schema):
+        if not isinstance(schema, dict):
+            return set()
+        names = schema.get("required", [])
+        keys = {key for key in names if isinstance(key, str)} if isinstance(names, list) else set()
+        for name in ("allOf", "anyOf", "oneOf"):
+            clauses = schema.get(name)
+            if isinstance(clauses, list) and clauses:
+                groups = [required(clause) for clause in clauses]
+                keys.update(set.union(*groups) if name == "allOf" else set.intersection(*groups))
+        return keys
+
+    paths = contract_paths(spec)
+    summary = {"case_id": case.get("case_id") if case else None, "output_contract": spec,
+               "required_top_level": [], "declared_output_paths": paths,
+               "harbor_result_path": "/app/output/result.json",
+               "task_output_paths": list(dict.fromkeys(re.findall(
+                   r"/app/output/(?:[\w./-]+/)?[\w.-]+\.[A-Za-z0-9]+", task_text))),
+               "worksheet_conventions": {"page": "1-based physical PDF page, separate from printed label",
+                   "reading_order": "pages[].blocks in candidate order, column is 1-based or full",
+                   "table_grid": "cells are 1-based origins with rowspan and colspan, rows uses null for non-origin slots"},
+               "task_layout_and_delivery_lines": [row for row in task_text.splitlines()
+                   if re.search(r"页|栏|表|交付|附件|产物|公式|脚注|扫描|\b(?:pages?|columns?|tables?|"
+                                r"artifacts?|deliverables?|output|rowspan|colspan|OCR|formula)\b", row, re.I)]}
+    try:
+        summary["required_top_level"] = sorted(required(declared_schema(spec, True)))
+    except ValueError:
+        summary["contract_review_required"] = "Read the original output_contract"
+    return summary
+
+def digest(documents, issues):
+    out = ["# Table and issue review", "",
+           "Candidate anchors use 1-based physical pages. Full evidence is in parsed_structure.json.", ""]
+    out.extend(f"- {issue['code']}" for issue in issues)
+    for doc in documents:
+        out += [f"## {doc['source_id']} · {doc['total_pages']} physical pages", ""]
+        out.extend(f"- Source issue: {issue}" for issue in doc["issues"])
+        for page in doc["pages"]:
+            blocks = page["blocks"]
+            gutters = page.get("gutter_candidates", [])
+            flags = page["flags"]
+            candidates = [b for b in blocks if b.get("column") == "full"
+                          or b["kind"] in {"table", "table_caption", "equation_candidate"}]
+            if not (gutters or flags or candidates or page.get("preview")):
+                continue
+            out += ["", f"### [p.{page['page']}]", ""]
+            if flags:
+                out.append("- Issues: " + ", ".join(flags))
+            if page.get("preview"):
+                out.append(f"- Preview: `{page['preview']}`")
+            if gutters:
+                out.append("- Candidate gutter x (pt): " + ", ".join(f"{x:.1f}" for x in gutters))
+            indices = {block["block_id"]: index for index, block in enumerate(blocks)}
+            for block in candidates:
+                index = indices[block["block_id"]]
+                anchor = block["block_id"]
+                if block.get("column") == "full":
+                    previous = blocks[index - 1]["block_id"] if index else "page start"
+                    next_body = blocks[index + 1] if index + 1 < len(blocks) else None
+                    following = next_body["block_id"] if next_body and next_body.get("column") else "end of ordered blocks"
+                    out.append(f"- Cross-gutter boundary: {previous} → {anchor} → {following} at {block['bbox']}")
+                if block["kind"] == "table":
+                    rows = block["rows"]
+                    merged = [cell for cell in block["cells"] if cell["rowspan"] > 1 or cell["colspan"] > 1]
+                    out.append(f"- Table {anchor} at {block['bbox']}: {len(rows)}×{len(rows[0])}, "
+                               f"{len(merged)} merged cells, {block['uncovered_slots']} uncovered slots")
+                    for cell in merged[:12]:
+                        out.append(f"  - r{cell['row']}c{cell['col']} spans {cell['rowspan']}×{cell['colspan']} at {cell['bbox']}")
+                    if len(merged) > 12:
+                        out.append("  - Remaining merge boundaries are in structure JSON.")
+                    out.append("  - Grid preview, up to 6 rows × 8 columns. null marks a non-origin slot.")
+                    for row in rows[:6]:
+                        excerpt = [value[:80] + ("…" if len(value) > 80 else "") if value is not None else None
+                                   for value in row[:8]]
+                        out.append("    - " + json.dumps(excerpt, ensure_ascii=False))
+                elif block["kind"] in {"table_caption", "equation_candidate"}:
+                    out.append(f"- {block['kind']} {anchor} at {block['bbox']}: {block['text'][:120]}")
+    return ("\n".join(out) + "\n").encode()
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--case", type=Path, default=Path("/input/case.json"))
+    cli.add_argument("--task", type=Path, help="Task text. Defaults to task.md beside the case.")
     cli.add_argument("--input", type=Path, action="append", help="Exact PDF or auxiliary file. Repeat for multiple sources.")
     cli.add_argument("--work-dir", type=Path, default=HARBOR)
     cli.add_argument("--render-pages", nargs="?", const="all", choices=("all", "scan", "none"), default="none")
@@ -388,19 +616,51 @@ def main():
     cli.add_argument("--psm", type=int, choices=(1, 3, 4, 6, 11, 12), default=3)
     cli.add_argument("--dpi", type=int, choices=range(72, 401), metavar="72..400", default=230)
     args = cli.parse_args()
+    if args.pages and min(args.pages) < 1:
+        cli.error("--pages uses positive physical page numbers")
     try:
         work = work_directory(args.work_dir)
-        paths, issues = input_paths(args)
-    except (ValueError, OSError) as exc:
-        cli.exit(2, "Cannot read case or use work directory: " + type(exc).__name__ + "\n")
+    except (ValueError, OSError, RuntimeError):
+        cli.exit(2, "Cannot use work directory\n")
+    task = args.task or args.case.with_name("task.md")
+    issues = []
+    try:
+        case = strict_json(read_source(args.case).decode("utf-8-sig"))
+        if not isinstance(case, dict):
+            raise ValueError("Case must be a JSON object")
+    except (ValueError, OSError, RuntimeError):
+        case = None
+        issues.append({"code": "case_unavailable_or_invalid"})
+    try:
+        task_text = read_source(task).decode("utf-8-sig")
+    except (ValueError, OSError, RuntimeError):
+        task_text = ""
+        if case is not None or args.task:
+            issues.append({"code": "task_unavailable_or_invalid"})
+    try:
+        paths, material_issues = input_paths(args, case)
+    except (ValueError, OSError, RuntimeError, RecursionError):
+        paths, material_issues = [], [{"code": "material_discovery_failed"}]
+    issues.extend(material_issues)
+    reserved = {work / name for name in WORK_PRODUCTS}
+    try:
+        candidates = [candidate for path in [args.case, task, *paths]
+                      for candidate in (path.parent.resolve() / path.name, path.resolve())]
+        if any(any(path_within(candidate, product) for product in reserved)
+               or path_within(candidate.parent, work) and re.fullmatch(r"s\d+-p\d+\.png", candidate.name, re.I)
+               for candidate in candidates):
+            cli.exit(2, "Input collides with a work product\n")
+        paths = list(dict.fromkeys(path.resolve() for path in paths))
+    except (OSError, RuntimeError):
+        cli.exit(2, "Cannot resolve input paths\n")
     docs = []
     for number, path in enumerate(paths, 1):
         source = {"source_id": f"s{number:03d}", "pages": [], "scanned_pages": [], "issues": []}
         docs.append(source)
         try:
-            if path in (work / "parsed_structure.json", work / "parsed_document.md") or path.suffix.lower() not in SUFFIXES:
-                raise ValueError("Unsupported source or work-product collision")
-            raw = path.read_bytes()
+            if path.suffix.lower() not in SUFFIXES:
+                raise ValueError("Unsupported source")
+            raw = read_source(path)
             source.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw), extension=path.suffix.lower())
             if path.suffix.lower() == ".pdf":
                 source["pages"].extend(pdf_pages(path, work, args, source))
@@ -412,7 +672,9 @@ def main():
             source["issues"].append("source_unavailable:" + type(exc).__name__)
         source["total_pages"] = len(source["pages"])
     save(work / "parsed_document.md", markdown(docs))
-    save(work / "parsed_structure.json", {"version": "3.0", "documents": docs, "issues": issues})
+    save(work / "parsed_structure.json", {"version": "4.0", "documents": docs, "issues": issues})
+    save(work / "contract_summary.json", contract_summary(case, task_text))
+    save(work / "tables_and_issues_digest.md", digest(docs, issues))
     print(f"Sources: {len(docs)}. Physical pages: {sum(d['total_pages'] for d in docs)}.")
     return 0 if any(d["pages"] or d.get("unpaged_text") for d in docs) else 2
 

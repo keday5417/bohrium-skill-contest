@@ -8,11 +8,11 @@
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
-mkdir -p /tmp/r01v3_test/example/{input,work,output}
-export TMPDIR=/tmp/r01v3_test/example/work TMP=/tmp/r01v3_test/example/work TEMP=/tmp/r01v3_test/example/work
+mkdir -p /tmp/r01v4_test/example/{input,work,output}
+export TMPDIR=/tmp/r01v4_test/example/work TMP=/tmp/r01v4_test/example/work TEMP=/tmp/r01v4_test/example/work
 ```
 
-将待解析原件复制到 `/tmp/r01v3_test/example/input/paper.pdf`。示意 `/tmp/r01v3_test/example/input/case.json` 如下。
+将待解析原件复制到 `/tmp/r01v4_test/example/input/paper.pdf`。示意 `/tmp/r01v4_test/example/input/case.json` 如下。
 
 ```json
 {
@@ -37,11 +37,11 @@ export TMPDIR=/tmp/r01v3_test/example/work TMP=/tmp/r01v3_test/example/work TEMP
 ## 解析与核查
 
 ```bash
-python3 scripts/parse_pdf_pro.py --case /tmp/r01v3_test/example/input/case.json \
-  --work-dir /tmp/r01v3_test/example/work --render-pages all --pages 1
+python3 scripts/parse_pdf_pro.py --case /tmp/r01v4_test/example/input/case.json \
+  --work-dir /tmp/r01v4_test/example/work --render-pages all --pages 1
 ```
 
-先打开工作目录的 `parsed_structure.json`。对照所引用的物理页原图或 PNG，核实候选是否是真实题名。两份底稿已经包含页号和块 ID。若原件破损或内容不足，则记录该项无法判断。可选 OCR 可加 `--ocr --lang eng`，引擎需要已安装语言。
+先打开工作目录的 `parsed_structure.json`。对照所引用的物理页原图或 PNG，核实候选是否是真实题名。结构和全文底稿包含页号和块 ID，可同时打开契约摘要和问题摘要缩小核查范围。若原件破损或内容不足，则记录该项无法判断。可选 OCR 可加 `--ocr --lang eng`，引擎需要已安装语言。
 
 以下示意工作结构片段展示应查阅的中间字段。真实提取可能有多个来源、多个物理页和更多块。
 
@@ -66,7 +66,7 @@ python3 scripts/parse_pdf_pro.py --case /tmp/r01v3_test/example/input/case.json 
 }
 ```
 
-Agent 核对原件后按实际契约保存 `/tmp/r01v3_test/example/output/result.json`。以下是部分完成的示意，某些题名字符需要更清晰的原件。若能确认真实完整题名，填入相应原文，记录校对变更并核查剩余要求，再设成功状态。
+Agent 核对原件后按实际契约保存 `/tmp/r01v4_test/example/output/result.json`。以下是部分完成的示意，某些题名字符需要更清晰的原件。若能确认真实完整题名，填入相应原文，记录校对变更并核查剩余要求，再设成功状态。
 
 ```json
 {
@@ -96,10 +96,10 @@ Agent 核对原件后按实际契约保存 `/tmp/r01v3_test/example/output/resul
 ## 验证保存后的最终文件
 
 ```bash
-python3 scripts/verify_parse_pro.py --case /tmp/r01v3_test/example/input/case.json \
-  --result /tmp/r01v3_test/example/output/result.json --work-dir /tmp/r01v3_test/example/work
+python3 scripts/verify_parse_pro.py --case /tmp/r01v4_test/example/input/case.json \
+  --result /tmp/r01v4_test/example/output/result.json --work-dir /tmp/r01v4_test/example/work
 ```
 
-若最终输出还包括题目指定的 `tables.md`，增加 `--artifact tables.md` 同步验收。机器报告写在工作目录下的 `verify_report.json`，成功的机械门禁可伴随 QA 提醒。更改最终文件并保存后再次运行验证。
+若最终输出还包括题目指定的 `tables.md`，增加 `--artifact tables.md` 同步验收。机器报告写在工作目录下的 `verify_report.json`，机械门禁通过时报告 `status="success"`，QA 提醒在 `warnings[]`。更改最终文件并保存后再次运行验证。
 
 在 Harbor 中，先读 `/input/task.md` 和实际 `/input/case.json`，用 `/app/work` 保存工作文件，用 `/app/output` 保存实际交付，详情见 [Skill](../SKILL.md)。

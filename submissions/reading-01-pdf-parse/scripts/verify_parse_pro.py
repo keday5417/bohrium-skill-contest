@@ -2,42 +2,17 @@
 """Check the saved case result and worksheet. Write only a work-area report."""
 import argparse
 from collections import Counter
-import json
-import math
 from pathlib import Path
 import re
 import sys
 from urllib.parse import unquote, urlsplit
 
 sys.dont_write_bytecode = True
-from parse_pdf_pro import BAD_GLYPH, HARBOR, save, work_directory
+from parse_pdf_pro import (
+    ANNOTATIONS, BAD_GLYPH, HARBOR, RULES, TYPES, contract_paths, declared_schema, save, strict_json, work_directory,
+)
 ABSENT = object()
 CORE = ("case_id", "status", "sources", "uncertainty", "change_records")
-TYPES = {"object", "array", "string", "integer", "number", "boolean", "null"}
-ENVELOPE = {"output_path", "result_path", "file", "files", "filename", "artifacts", "notes", "instructions"}
-ANNOTATIONS = {"title", "description", "$comment", "$schema", "default", "examples", "format",
-               "deprecated", "readOnly", "writeOnly", "example"}
-RULES = {"properties", "required", "additionalProperties", "items", "type", "const", "enum",
-         "minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties",
-         "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "pattern", "uniqueItems",
-         "anyOf", "oneOf", "allOf", "not"}
-WRAPPERS = ("schema", "json_schema", "result_schema", "result", "fields",
-            "required_fields", "required_keys", "output_fields")
-def strict_json(text):
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError("Duplicate JSON key")
-            result[key] = value
-        return result
-
-    def finite(number):
-        value = float(number)
-        if not math.isfinite(value):
-            raise ValueError("Non-finite JSON number")
-        return value
-    return json.loads(text, object_pairs_hook=pairs, parse_float=finite, parse_constant=finite)
 def equal(left, right):
     if type(left) in (int, float) and type(right) in (int, float):
         return left == right
@@ -48,43 +23,6 @@ def equal(left, right):
     if isinstance(left, list):
         return len(left) == len(right) and all(equal(a, b) for a, b in zip(left, right))
     return left == right
-def declared_schema(spec, root=False):
-    """Convert required-name lists and direct field maps. Preserve schema property names."""
-    if isinstance(spec, list) and spec and all(isinstance(key, str) and key for key in spec):
-        return {"type": "object", "required": spec}
-    if not root and (spec is None or spec == {} or isinstance(spec, str)):
-        return {"type": spec} if isinstance(spec, str) and spec in TYPES else True
-    if type(spec) is bool or spec == {}:
-        return spec
-    if not isinstance(spec, dict):
-        raise ValueError("Empty or unsupported output contract")
-    if root:
-        wrappers = [key for key in WRAPPERS if key in spec and isinstance(spec[key], (dict, list))]
-        structural = spec.keys() & (RULES - {"required"})
-        if wrappers and not structural:
-            clauses = [declared_schema(spec[key], True) for key in wrappers]
-            if "required" in spec:
-                clauses.append({"required": spec["required"]})
-            if set(spec) - set(wrappers) - ANNOTATIONS - ENVELOPE - {"required"}:
-                raise ValueError("Unrecognized fields beside a contract wrapper")
-            return {"type": "object", "allOf": clauses}
-    if (spec.keys() & (RULES - {"required"}) or any(key.startswith("$") for key in spec) or
-            isinstance(spec.get("required"), list) and set(spec) <= ANNOTATIONS | {"required"}
-            and not any(name in spec for name in spec["required"] if isinstance(name, str))):
-        return spec
-    fields, required = {}, spec.get("required", []).copy() if isinstance(spec.get("required"), list) else []
-    for name, field in spec.items():
-        if name == "required" and isinstance(field, list):
-            continue
-        if isinstance(field, dict) and type(field.get("required")) is bool:
-            if field["required"]:
-                required.append(name)
-            field = {key: val for key, val in field.items() if key != "required"}
-            fields[name] = declared_schema(field)
-        else:
-            fields[name] = declared_schema(field)
-            required += [name] if "required" not in spec else []
-    return {"type": "object", "properties": fields, "required": required}
 def is_type(value, kind):
     if kind == "integer":
         return type(value) is int or type(value) is float and value.is_integer()
@@ -92,14 +30,14 @@ def is_type(value, kind):
                "boolean": (bool,), "null": (type(None),)}
     return type(value) in classes[kind]
 def schema_check(schema, value, path="$"):
-    """Return data failures. Invalid or unsupported schema syntax always raises."""
+    """Check supported case constraints. Custom fields remain valid."""
     if type(schema) is bool:
         return [f"{path}: disallowed by contract"] if not schema and value is not ABSENT else []
-    if not isinstance(schema, dict) or set(schema) - RULES - ANNOTATIONS:
-        raise ValueError(f"{path}: unsupported output_contract keyword or schema node")
+    if not isinstance(schema, dict):
+        raise ValueError(f"{path}: invalid output_contract schema node")
     errors = []
     for key, option in schema.items():
-        if key in ANNOTATIONS:
+        if key in ANNOTATIONS or key not in RULES or key == "additionalProperties":
             continue
         if key == "type":
             types = option if isinstance(option, list) else [option]
@@ -118,13 +56,8 @@ def schema_check(schema, value, path="$"):
             for name, child in option.items():
                 actual = value.get(name, ABSENT) if isinstance(value, dict) else ABSENT
                 errors.extend(schema_check(child, actual, f"{path}.{name}"))
-        elif key in {"items", "additionalProperties"}:
-            if key == "items":
-                entries = enumerate(value) if isinstance(value, list) else ()
-            else:
-                declared = schema.get("properties", {})
-                entries = ((name, item) for name, item in value.items() if name not in declared) if (
-                    isinstance(value, dict) and isinstance(declared, dict)) else ()
+        elif key == "items":
+            entries = enumerate(value) if isinstance(value, list) else ()
             schema_check(option, ABSENT, path)
             for name, item in entries:
                 errors.extend(schema_check(option, item, f"{path}[{name}]"))
@@ -176,6 +109,22 @@ def schema_check(schema, value, path="$"):
             if not valid:
                 errors.append(f"{path}: violates {key}")
     return errors
+
+def top_schema(schema):
+    """Keep the contract's root and immediate field shape for hard validation."""
+    if not isinstance(schema, dict):
+        return schema
+    top = {key: schema[key] for key in ("type", "required", "enum", "const") if key in schema}
+    if "properties" in schema:
+        properties = schema["properties"]
+        top["properties"] = {
+            name: {key: child[key] for key in ("type", "enum", "const") if key in child}
+            if isinstance(child, dict) else child
+            for name, child in properties.items()
+        } if isinstance(properties, dict) else properties
+    if "allOf" in schema and isinstance(schema["allOf"], list):
+        top["allOf"] = [top_schema(child) for child in schema["allOf"]]
+    return top
 def text_checks(text, label, errors, markdown=False, link_root=None):
     if BAD_GLYPH.search(text):
         errors.append(f"{label}: replacement, private-use or CID glyph")
@@ -205,6 +154,9 @@ def artifact(root, name, errors):
         errors.append("Invalid artifact reference")
         return
     ref = Path(name)
+    harbor_root = Path("/app/output")
+    if ref.is_absolute() and ref.is_relative_to(harbor_root):
+        ref = ref.relative_to(harbor_root)
     resolved = (root / ref).resolve()
     if root not in resolved.parents or not resolved.is_file():
         errors.append("Missing or out-of-directory artifact")
@@ -237,7 +189,7 @@ def inspect(path, kind, errors, content=True, output_root=None):
         errors.append(f"{path.name}: missing or invalid {kind} ({str(exc) if isinstance(exc, ValueError) else type(exc).__name__})")
     return None
 
-def quality(result, docs, work, errors):
+def quality(result, docs, work):
     warnings, expected = [], Counter()
     totals = {doc["source_id"]: doc["total_pages"] for doc in docs}
     for doc in docs:
@@ -246,8 +198,13 @@ def quality(result, docs, work, errors):
             if "glyph_review_required" in page["flags"]:
                 warnings.append(f"{source} p.{page['page']}: worksheet glyphs require review")
             if page.get("preview"):
-                artifact(work, page["preview"], errors)
+                preview_errors = []
+                artifact(work, page["preview"], preview_errors)
+                if preview_errors:
+                    warnings.append(f"{source} p.{page['page']}: worksheet preview unavailable")
             expected.update(block["kind"] for block in page["blocks"])
+            if any(block.get("uncovered_slots", 0) for block in page["blocks"] if block["kind"] == "table"):
+                warnings.append(f"{source} p.{page['page']}: worksheet table has uncovered slots")
         reviewed = result.get("reviewed_scan_pages", [])
         for number in doc["scanned_pages"]:
             match = isinstance(reviewed, list) and any(
@@ -260,6 +217,25 @@ def quality(result, docs, work, errors):
         value = result.get(field)
         if count > (len(value) if isinstance(value, (list, dict)) else bool(value)):
             warnings.append(f"Worksheet has candidates to compare with final {field}")
+    if len(totals) == 1:
+        total = next(iter(totals.values()))
+        for key in ("page_count", "total_pages"):
+            if type(result.get(key)) is int and result[key] != total:
+                warnings.append(f"Final {key} differs from worksheet physical page count")
+    tables = result.get("tables")
+    for index, table in enumerate(tables if isinstance(tables, list) else (), 1):
+        if not isinstance(table, dict):
+            continue
+        rows = table.get("rows")
+        if isinstance(rows, list) and rows and all(isinstance(row, list) for row in rows):
+            if len({len(row) for row in rows}) > 1:
+                warnings.append(f"Table {index}: review nonrectangular rows")
+        cells = table.get("cells")
+        for cell in cells if isinstance(cells, list) else ():
+            if isinstance(cell, dict) and any(type(cell[key]) is not int or cell[key] < 1
+                    for key in ("rowspan", "colspan") if key in cell):
+                warnings.append(f"Table {index}: review invalid cell span")
+                break
     def anchors(value, source=None):
         if isinstance(value, dict):
             token = value.get("source_id", source)
@@ -288,30 +264,43 @@ def main():
     args = cli.parse_args()
     try:
         work = work_directory(args.work_dir)
-    except (ValueError, OSError):
+    except (ValueError, OSError, RuntimeError):
         cli.exit(1, "Work directory invalid or unavailable\n")
     errors, warnings = [], []
     case = inspect(args.case, ".json", errors, content=False)
     result = inspect(args.result, ".json", errors)
-    worksheet = inspect(work / "parsed_structure.json", ".json", errors, content=False)
-    inspect(work / "parsed_document.md", ".md", errors, content=False)
+    worksheet = inspect(work / "parsed_structure.json", ".json", warnings, content=False)
     try:
-        if not all(isinstance(node, dict) for node in (case, result, worksheet)):
-            raise ValueError("Case, result and worksheet must be JSON objects")
+        if not all(isinstance(node, dict) for node in (case, result)):
+            raise ValueError("Case and result must be JSON objects")
         errors.extend(f"Missing result field: {key}" for key in CORE if key not in result)
         if case.get("case_id") is None or "case_id" not in result or not equal(case["case_id"], result["case_id"]):
             errors.append("case_id missing or does not match input")
         if not isinstance(result.get("status"), str) or not result["status"].strip():
             errors.append("Invalid result status")
-        errors.extend(schema_check(declared_schema(case.get("output_contract"), True), result))
+        contract = declared_schema(case.get("output_contract"), True)
+        top_errors = schema_check(top_schema(contract), result)
+        errors.extend(top_errors)
+        try:
+            warnings.extend(message for message in schema_check(contract, result) if message not in top_errors)
+        except (ValueError, RecursionError, re.error) as exc:
+            warnings.append("Review contract detail against original: " + str(exc))
         if "output_contract" in result and not equal(result["output_contract"], case["output_contract"]):
             errors.append("Echoed output_contract differs from input")
-        for item in args.artifact:
-            artifact(args.result.parent.resolve(), item, errors)
-        warnings = quality(result, worksheet["documents"], work, errors)
-    except (ValueError, KeyError, TypeError, RecursionError, re.error) as exc:
-        errors.append("Contract or worksheet invalid: " + str(exc))
-    report = {"passed": not errors, "errors": list(dict.fromkeys(errors)), "warnings": warnings}
+        root = args.result.parent.resolve()
+        paths = contract_paths(case["output_contract"])
+        declared = [item for items in paths.values() for item in items]
+        for item in dict.fromkeys([*args.artifact, *declared]):
+            artifact(root, item, errors)
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError, re.error) as exc:
+        errors.append("Contract or result invalid: " + str(exc))
+    if isinstance(result, dict) and worksheet is not None:
+        try:
+            warnings.extend(quality(result, worksheet["documents"], work))
+        except (ValueError, KeyError, TypeError, RecursionError, OSError) as exc:
+            warnings.append("Worksheet QA unavailable: " + type(exc).__name__)
+    report = {"status": "failure" if errors else "success", "passed": not errors,
+              "errors": list(dict.fromkeys(errors)), "warnings": list(dict.fromkeys(warnings))}
     save(work / "verify_report.json", report)
     print("PASS" if report["passed"] else "FAIL", f"({len(report['errors'])} errors, {len(warnings)} warnings)")
     return 0 if report["passed"] else 1

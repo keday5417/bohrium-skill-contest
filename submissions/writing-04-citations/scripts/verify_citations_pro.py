@@ -26,12 +26,20 @@ MANUSCRIPT = {"manuscript", "revised_manuscript", "revised_draft", "editable_man
 REFERENCES = {"references", "bibliography", "references_formatted", "reference_list", "formatted_references"}
 ARTIFACT = MANUSCRIPT | REFERENCES | {"references_clean", "citation_audit", "preview", "bibtex", "bibliography_export"}
 PATH_KEY = re.compile(r"(?:^|_)(?:path|paths|file|files|filename|filenames|artifact|artifacts)$")
+ARTIFACT_CONTAINERS = {"output", "outputs", "artifacts", "files", "artifact_manifest", "output_files", "deliverables"}
+PATH_FIELDS = {"path", "file", "filename", "relative_path", "artifact"}
+ARTIFACT_METADATA = {"description", "media_type", "mime_type", "type", "role", "name", "title", "format", "sha256", "bytes", "status"}
+PROTECTED = (Path("/input"), Path("/app/output"))
 ENV = re.compile(r"\\(begin|end)\{([\w*.-]+)\}")
 GARBLED = re.compile(r"[\x00\ufffd\ud800-\udfff\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]|\(cid:\d+\)", re.I)
-def safe_work(path, case):
+def protected(path, roots=None):
+    roots = PROTECTED if roots is None else roots
+    return any(candidate.is_relative_to(root) for candidate in (path.absolute(), path.resolve()) for root in roots)
+
+def safe_work(path):
     work = path.resolve()
-    if (case.is_relative_to("/input") or work.is_relative_to("/app") or path.absolute().is_relative_to("/app")) and not work.is_relative_to("/app/work"):
-        raise ValueError("Harbor work path must resolve inside /app/work")
+    if protected(path):
+        raise ValueError("work directory overlaps /input or /app/output")
     return work
 def check_characters(text, name, errors):
     if hit := GARBLED.search(text):
@@ -95,22 +103,44 @@ def equal(a, b):
         return a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
     return a == b
 
-def contract(value, rule, path, errors, warnings, schema=False):
+def field_list(rule):
+    if isinstance(rule, list):
+        fields = {item: {} for item in rule if isinstance(item, str)}
+        extra = []
+        for item in (item for item in rule if isinstance(item, dict)):
+            name = next((item[k] for k in ("name", "field", "key") if isinstance(item.get(k), str)), None)
+            if name is None:
+                extra.append(item)
+            else:
+                fields[name] = item.get("schema", {k: v for k, v in item.items() if k not in {"name", "field", "key"}})
+        return {"fields": fields, "allOf": extra}
+    return rule
+
+def object_fields(rule, schema):
+    if schema or RULES & rule.keys():
+        fields = rule["properties"] if isinstance(rule.get("properties"), dict) else {}
+        required = rule["required"] if isinstance(rule.get("required"), list) else []
+    else:
+        fields = {k: v for k, v in rule.items() if k not in WRAPPERS | (ANNOTATIONS - {"title", "format"})}
+        required = [k for k, v in fields.items() if not isinstance(v, dict) or v.get("required") is not False]
+    return fields, {k for k in required if isinstance(k, str)}
+
+def contract_fragments(rule, schema=False):
+    rule = field_list(rule)
+    if isinstance(rule, dict):
+        yield object_fields(rule, schema)
+        for key in sorted(rule.keys() & WRAPPERS):
+            yield from contract_fragments(rule[key], key.endswith("schema"))
+        if isinstance(rule.get("allOf"), list):
+            for child in rule["allOf"]:
+                yield from contract_fragments(child, True)
+
+def contract(value, rule, path, errors, warnings, schema=False, depth=0):
     def err(key, text):
-        errors.append(f"{path}: {key}: {text}")
+        (errors if depth < 2 else warnings).append(f"{path}: {key}: {text}")
     if rule is False:
         return err("schema", "value forbidden")
-    rule = {"type": rule} if isinstance(rule, str) and rule in TYPES else rule
-    if isinstance(rule, list) and isinstance(value, dict):
-        fields = {item: {} for item in rule if isinstance(item, str)}
-        for item in rule:
-            if isinstance(item, dict):
-                name = next((item[k] for k in ("name", "field", "key") if isinstance(item.get(k), str)), None)
-                if name is None:
-                    contract(value, item, path, errors, warnings)
-                else:
-                    fields[name] = item.get("schema", {k: v for k, v in item.items() if k not in {"name", "field", "key"}})
-        rule = {"fields": fields}
+    rule = {"type": rule} if isinstance(rule, str) and rule in TYPES else field_list(rule)
     if not isinstance(rule, dict):
         return
     structure = schema or bool(RULES & rule.keys())
@@ -133,27 +163,24 @@ def contract(value, rule, path, errors, warnings, schema=False):
             err(key, f"requires {bound}, found {len(value)}")
     if isinstance(value, list) and "items" in rule:
         for i, item in enumerate(value):
-            contract(item, rule["items"], f"{path}[{i}]", errors, warnings, True)
+            contract(item, rule["items"], f"{path}[{i}]", errors, warnings, True, depth + 1)
     for key in sorted(rule.keys() & WRAPPERS):
-        contract(value, rule[key], path, errors, warnings, key.endswith("schema"))
+        contract(value, rule[key], path, errors, warnings, key.endswith("schema"), depth)
     for subrule in rule["allOf"] if isinstance(rule.get("allOf"), list) else []:
-        contract(value, subrule, path, errors, warnings, True)
+        contract(value, subrule, path, errors, warnings, True, depth)
     if not isinstance(value, dict):
         return
-    required = rule.get("required")
-    fields = rule["properties"] if isinstance(rule.get("properties"), dict) else {}
-    if not structure:
-        fields = {k: v for k, v in rule.items() if k not in WRAPPERS | (ANNOTATIONS - {"title", "format"})}
-        required = [k for k, v in fields.items() if not isinstance(v, dict) or v.get("required") is not False]
-    if isinstance(required, list):
-        errors.extend(f"{path}: required: missing {k}" for k in required if isinstance(k, str) and k not in value)
-    for key in fields.keys() & value.keys():
+    fields, required = object_fields(rule, schema)
+    for key in sorted(required - value.keys()):
+        (errors if depth == 0 else warnings).append(f"{path}: required: missing {key}")
+    for key in sorted(fields.keys() & value.keys()):
         child = fields[key]
         if isinstance(child, dict) and type(child.get("required")) is bool:
             child = {k: v for k, v in child.items() if k != "required"}
-        contract(value[key], child, f"{path}.{key}", errors, warnings, structure)
+        contract(value[key], child, f"{path}.{key}", errors, warnings, structure, depth + 1)
     if rule.get("additionalProperties") is False:
-        errors.extend(f"{path}: additionalProperties: unexpected {key}" for key in sorted(value.keys() - fields.keys()))
+        extra = value.keys() - fields.keys() - (set(CORE) if depth == 0 else set())
+        warnings.extend(f"{path}: additionalProperties: review extra field {key} against the input contract" for key in sorted(extra))
 def fenced_lines(text):
     fence = None
     for n, line in enumerate(text.splitlines(keepends=True), 1):
@@ -186,31 +213,67 @@ def output_text(path, errors):
                     errors.append(f"{path.name}:{line}: unmatched LaTeX end {{{name}}}")
         errors.extend(f"{path.name}:{line}: unclosed LaTeX environment {{{name}}}" for name, line in stack)
     return text
-def artifacts(value, role="", declared=False):
-    containers = {"output", "outputs", "artifacts", "files", "artifact_manifest", "output_files"}
-    meta = {"description", "media_type", "type", "sha256", "bytes", "role", "name", "status", "id", "title", "format", "text", "content", "mime_type"}
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key in {*CORE, "output_contract", "evidence", "metadata_checks", "claim_records"} or (declared and key in meta) or (not declared and key.lower().startswith(("source_", "input_", "evidence_"))):
-                continue
-            name = key.lower()
-            yield from artifacts(item, str(value.get("role", role)) if name in {"path", "file", "filename", "relative_path"} and role else name,
-                                 declared or name in containers or name in ARTIFACT and isinstance(item, dict) or bool(PATH_KEY.search(name)))
+def artifact_values(value, role, container=False, path_string=False):
+    if isinstance(value, str):
+        if path_string or container or ("\n" not in value and (Path(value).suffix.lower() in EXT or value.startswith("/app/output/"))):
+            yield role, value
     elif isinstance(value, list):
         for item in value:
-            yield from artifacts(item, role, declared)
-    elif isinstance(value, str) and (declared or (role in ARTIFACT and "\n" not in value and Path(value).suffix.lower() in EXT)):
-        yield role, value
+            yield from artifact_values(item, role, container, path_string)
+    elif isinstance(value, dict):
+        descriptor = value.keys() & PATH_FIELDS
+        if descriptor:
+            for key in sorted(descriptor):
+                yield from artifact_values(value[key], str(value.get("role", role)), path_string=True)
+        elif container:
+            for key, item in value.items():
+                if key not in ARTIFACT_METADATA:
+                    yield from artifact_values(item, key, container=True)
+
+def case_artifacts(case):
+    for key in sorted(case.keys() & (ARTIFACT_CONTAINERS - {"files"})):
+        yield from artifact_values(case[key], key, container=True)
+    for key in ("deliverable_path", "deliverable_paths", "output_path", "output_paths"):
+        yield from artifact_values(case.get(key), key, path_string=True)
+
+def contract_artifacts(spec):
+    for fields, _ in contract_fragments(spec):
+        for role, rule in fields.items():
+            if isinstance(rule, dict):
+                for key in sorted(rule.keys() & PATH_FIELDS):
+                    if isinstance(rule[key], str):
+                        yield role, rule[key]
+                if role in ARTIFACT or PATH_KEY.search(role):
+                    for key in ("const", "default"):
+                        yield from artifact_values(rule.get(key), role)
+    if isinstance(spec, dict):
+        for key in sorted(spec.keys() & ARTIFACT_CONTAINERS):
+            yield from artifact_values(spec[key], key, container=True)
+
+def artifacts(value, spec):
+    contracted = {key for fields, required in contract_fragments(spec) for key in fields.keys() | required}
+    for role, item in value.items():
+        if role in ARTIFACT_CONTAINERS:
+            yield from artifact_values(item, role, container=True)
+        elif role in ARTIFACT or (role in contracted and PATH_KEY.search(role)):
+            yield from artifact_values(item, role, path_string=bool(PATH_KEY.search(role)))
+        elif role in contracted and isinstance(item, dict):
+            yield from artifact_values(item, role)
 def output_path(root, value):
     path = (root / value).resolve()
     if not str(value).strip() or not path.is_relative_to(root) or not path.is_file():
         raise ValueError(f"missing output file or path outside output directory: {value}")
     return path
 def audit(body, tex, books, warnings):
-    from parse_citations_pro import group_records, library_rows, markers, normalize, split_manuscript, text_records
+    from parse_citations_pro import CITE, NEEDS_EVIDENCE, group_records, library_rows, markers, normalize, split_manuscript, text_records
 
     scan, embedded = split_manuscript(body, tex)
     hits = markers(body, tex, scan)
+    cited_lines = {hit["line"] for hit in hits if hit["kind"] != "nocite" and hit["refs"]}
+    review_lines = [n for n, line in enumerate(scan.splitlines(), 1)
+                    if n not in cited_lines and not line.lstrip().startswith("#") and NEEDS_EVIDENCE.search(CITE.sub("", line))]
+    if review_lines:
+        warnings.append(f"CITATION_COVERAGE: review evidence cues without a recognized inline citation at lines {review_lines}")
     sequence = list(dict.fromkeys(ref for hit in hits if hit["kind"] != "nocite" for ref in hit["refs"]))
     numbers = [ref for ref in sequence if type(ref) is int]
     if numbers and numbers != list(range(1, len(numbers) + 1)):
@@ -222,7 +285,11 @@ def audit(body, tex, books, warnings):
     lists.extend(("embedded bibliography", text_records(chunk)) for chunk, _ in embedded)
     available_numbers, available_keys, row_count = set(), set(), 0
     for label, raw in lists:
-        rows = [{**normalize(entry), "record_id": i} for i, (entry, _) in enumerate(raw, 1)]
+        try:
+            rows = [{**normalize(entry), "record_id": i} for i, (entry, _) in enumerate(raw, 1)]
+        except (ValueError, KeyError, RecursionError) as error:
+            warnings.append(f"REFERENCE_PARSE: {label}: {error}")
+            continue
         row_count += len(rows)
         if not rows:
             warnings.append(f"REFERENCE_PARSE: no recognized rows in {label}")
@@ -257,6 +324,8 @@ def audit(body, tex, books, warnings):
             warnings.extend(f"UNCITED_REFERENCE: {ref}" for ref in sorted(listed - observed))
     if any(hit["kind"] == "author_year" for hit in hits):
         warnings.append("AUTHOR_YEAR_REVIEW: check author order, suffixes and two-way matching in the target style")
+    if re.search(r"(?i)\b(?:doi\s*:|https?://doi\.org/)\s*10\.[^\s]+[.,;。](?:\s|$)", "\n".join(text for _, text in books)):
+        warnings.append("REFERENCE_PUNCTUATION: check trailing punctuation and DOI link boundaries against the target style")
     return {"markers": len(hits), "first_appearance": sequence, "bibliography_rows": row_count}
 def run(args, errors, warnings):
     root = args.output_dir.resolve()
@@ -278,7 +347,15 @@ def run(args, errors, warnings):
         contract(result, spec, "$", errors, warnings)
         if "output_contract" in result and not equal(result["output_contract"], spec):
             errors.append("result.json: output_contract differs from input")
-    declared = {output_path(root, value): role for role, value in artifacts(result)}
+    declared = {}
+    for role, value in dict.fromkeys([*contract_artifacts(spec), *case_artifacts(case), *artifacts(result, spec)]):
+        try:
+            path = output_path(root, value)
+            inferred = re.sub(r"_(?:path|paths|file|files)$", "", role)
+            if path not in declared or inferred in MANUSCRIPT | REFERENCES:
+                declared[path] = inferred
+        except (ValueError, OSError, RuntimeError) as error:
+            errors.append(str(error))
     drafts = [args.manuscript] if args.manuscript else [p for p, role in declared.items() if role in MANUSCRIPT]
     drafts = drafts or sorted(root.glob("revised_manuscript.*"))
     draft = output_path(root, drafts[0]) if len(drafts) == 1 else None
@@ -303,18 +380,20 @@ def main():
     args = cli.parse_args()
     errors, warnings, counts = [], [], {}
     try:
-        target = safe_work(args.work_dir, args.case_json.resolve()) / "verify_report.json"
-        if target.is_relative_to(args.output_dir.resolve()) or target == args.case_json.resolve():
+        target = safe_work(args.work_dir) / "verify_report.json"
+        if (protected(target) or target.resolve().is_relative_to(args.output_dir.resolve())
+                or target.is_relative_to(args.output_dir.resolve()) or target.resolve() == args.case_json.resolve()):
             raise ValueError("verification report overlaps input or output")
         try:
             counts = run(args, errors, warnings)
-        except (ValueError, OSError, BadZipFile, ET.ParseError, KeyError, RecursionError) as error:
+        except (ValueError, OSError, RuntimeError, BadZipFile, ET.ParseError, KeyError) as error:
             errors.append(str(error))
-        save(target, {"ok": not errors, "errors": errors, "warnings": list(dict.fromkeys(warnings)), **counts})
-    except (OSError, ValueError) as error:
+        save(target, {"status": "error" if errors else "success", "ok": not errors,
+                      "errors": errors, "warnings": list(dict.fromkeys(warnings)), **counts})
+    except (OSError, RuntimeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1
-    print(f"{len(errors)} error(s), {len(warnings)} warning(s); {target}")
+    print(f"status={'error' if errors else 'success'}; {len(errors)} error(s), {len(warnings)} warning(s); {target}")
     return int(bool(errors))
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,4 +1,4 @@
-# Academic Citation Manager v3.0
+# Academic Citation Manager v4.0
 
 面向已经有稿件、书目或证据文件的科研写作。可用于插引、来源追溯、章节重排、书目消歧与格式转换。按照 [SKILL.md](SKILL.md) 完成语义核查和可编辑成品，按 [审校手册](references/citation_rubric_and_patterns.md) 核对体裁与字段。
 
@@ -22,6 +22,9 @@ python3 scripts/parse_citations_pro.py --case-json input/case.json \
   --manuscript input/draft.md --bib input/library.bib input/export.ris \
   --source input/evidence.txt --work-dir work
 
+python3 scripts/parse_citations_pro.py --case-json input/case.json \
+  --manuscript input/draft.md --work-dir work --renumber
+
 python3 scripts/verify_citations_pro.py --case-json input/case.json \
   --output-dir output --work-dir work --manuscript revised_manuscript.md \
   --refs references_formatted.md
@@ -36,7 +39,8 @@ python3 scripts/verify_citations_pro.py --case-json input/case.json \
 | --manuscript | 解析时选 .md、.txt、.tex 或 .docx。门禁参数可用相对输出目录的路径 |
 | --bib | 允许一项或多项，选取所给的全部库，可重复 |
 | --source | 允许一项或多项，登记证据原件，保存位置和字节指纹 |
-| --work-dir | 两个 CLI 的中间文件目录 |
+| --work-dir | 两个 CLI 的中间文件目录。排除 `/input` 和 `/app/output` 及其子目录，包含符号链接解析后的路径 |
+| --renumber | 同义参数 `--plan-renumber`。在工作目录附加正反编号映射和试排稿 |
 | --output-dir | 仅门禁使用，含 result.json 与已保存的实际文件 |
 | --refs | 仅门禁使用，可重复，给出实际书目或库路径 |
 | 缺省发现 | 优先按案例顶层或 inputs、input、materials、files 中的稿件、文献库和证据声明查找。无声明时按 case.json 同目录下的扩展名与常见文件名筛选，稿件候选不唯一即提示显式选取 |
@@ -44,15 +48,20 @@ python3 scripts/verify_citations_pro.py --case-json input/case.json \
 
 当输入有多个稿件或不寻常文件名，直接传入明确路径。CNKI 提供 UTF-8 的带标签文本，CSS/网页视觉呈现与压缩容器中的截取须打开真实原件校对。带替代题名的条目可以提供 BibTeX alternate_title、CSL-JSON translated-title 或表中相应导出标签。
 
-## 两个索引怎样使用
+## 四份工作文件与重排
 
-citation_outline.json 中的 sources 使用文件字节 SHA-256，records 使用导入读取后的原字段 JSON SHA-256。记录内含原字段、源 ID、源条目序号和能取得的原始行号。源指纹用于核对原件，条目指纹用于复查导入身份；同一文献在不同格式中可能有不同条目指纹。
+| 工作文件 | 读法 |
+| --- | --- |
+| `contract_summary.json` | 案例 ID、原始契约、推得的顶层必选字段、体例及其推断依据、可提取的声明路径。任务文字可能提到多个体例，以真实要求为准 |
+| `claim_audit_queue.md` | 用行列定位旧引文、含数字或其他证据线索的命题和可能的漏引点。列旧号、键、作者年份、题名和 DOI 候选、版本或元数据冲突及四种候选格式。文件名和题名或键一致的语料也可作为候选定位 |
+| `citation_outline.json` | 文件与条目 SHA-256、原字段、源条目序号、归并和保留理由、旧号和键的候选、首现顺序和脚注锚点 |
+| `citation_workbench.md` | 整库四种题录候选。数字视图优先排列已匹配的首现条目，APA 后缀按工作台整库生成，最终号码和后缀以成稿为准 |
 
-canonical 把可保守归并的成员连到一个主键，decisions 保留实际比较过的理由，label_candidates 提供原标记或原键到主键的候选。若某个标记关联多条候选，回到原文末表和实际文献消歧。候选仍可能缺少年份、卷期和定位符，原始字段用于进一步核对。
+带 `--renumber` 时同时生成 `renumber_plan.json` 和 `draft_renumbered.md`。范围先展开，再依旧号首现分配连续新号。数字试排保留上标外壳与组合次序。独立书目由编辑器按映射同步。单段单行内嵌数字书目随正文重排，未引条目保留在尾部并列在计划中。重复旧号、多套编号或无法展开的范围需查看 `blockers`，此时试排稿保留原文。TeX 保留源码文本，DOCX 试排是提取段落的审阅稿。键诊断报告孤引、正文重引、库中重复键、未引键和 `nocite`。
 
-markers 保存原始标记、类型、物理行列、拆开的编号或键和稿件区域。脚注标记带实际定义行与可取得的锚点行。first_appearance 从候选阅读顺序取得唯一列表，按模板再确认浮动图表、尾注、LaTeX 编译和 Word 原生引用域。citation_workbench.md 一次生成全部四种格式，数字顺序为候选参考顺序。APA 后缀按工作台的完整库生成，成稿以最终书目重算。
+引文启发式按物理行内句段扫描。跨折行长句、叙述式引用、复合 TeX 宏、浮动图表及多个独立书目需要对照原件。工作队列中的元数据匹配和回链用于定位素材，逐句查证以实际内容为准。
 
-verify_report.json 把契约、文件和文本硬错误放入 errors，把疑似断链、首现顺序、字段和版本放入 warnings。门禁退出 1 表示存在硬错误，退出 0 表示当前支持的检查通过。未声明路径的内联产物可保存在 JSON，给门禁 --manuscript 后可继续跑文本 QA。无稿件或格式不支持时报告相应警告。JSON 契约覆盖常见 schema、字段对象及字段列表写法。高级关键字按报告及输入契约复核。
+`verify_report.json` 的 `status: success` 对应退出 0，即便仍有领域告警。`errors` 收录非法 JSON、标识与运行字段、契约顶层错误、产物路径、编码和明显的围栏或 LaTeX 结构问题。嵌套契约约束和闭合对象里的自定义字段在 `warnings` 提醒人工按原契约复核。合同支持常见 schema、字段对象、字段列表和包装写法。实际成品的发布状态由 `result.json` 自身记录。若产物字段是内联内容或自动识别不到路径，可用 `--manuscript` 和 `--refs` 指定已保存的文件继续做 QA。
 
 ## 增益、限制与维护
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a work-only citation inventory and four provisional bibliography views."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -13,8 +13,20 @@ from xml.etree import ElementTree as ET
 from zipfile import BadZipFile
 
 sys.dont_write_bytecode = True
-from verify_citations_pro import TEXT, docx_text, fenced_lines, read_json, safe_work, save
+from verify_citations_pro import (
+    CORE, TEXT, case_artifacts, contract_artifacts, contract_fragments, docx_text,
+    fenced_lines, protected, read_json, safe_work, save,
+)
 STYLES = {"gbt7714": "GB/T 7714—2015", "apa": "APA 7", "ieee": "IEEE", "bibtex": "BibTeX"}
+WORK_FILES = ("citation_outline.json", "citation_workbench.md", "contract_summary.json", "claim_audit_queue.md")
+RENUMBER_FILES = ("renumber_plan.json", "draft_renumbered.md")
+FINAL_DIR = (Path("/app/output"),)
+STYLE_PATTERNS = {
+    "gbt7714": r"GB\s*/?\s*T\s*7714(?:\s*[-–—−]\s*2015)?(?!\s*[-–—−]\s*\d)",
+    "apa": r"(?<![A-Za-z])APA(?:[ _-]*(?:第\s*)?7(?:th|版)?)?(?![ _-]*(?:第\s*)?\d|[A-Za-z])",
+    "ieee": r"(?<![A-Za-z])IEEE(?![A-Za-z])",
+    "bibtex": r"(?<![A-Za-z])BibTeX(?![A-Za-z])",
+}
 HEAD = re.compile(r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?(?:references|bibliography|works cited|参考文献|文献表)[ \t:：#]*$|\\begin\{thebibliography\}(?:\{[^{}\n]*\})?")
 NUMBER = r"\d+(?:\s*[-–—]\s*\d+)?"
 KEY = r"[\w][\w.:/+\-]*(?<![.:])"
@@ -28,6 +40,9 @@ CITE = re.compile(
 AUTHOR_YEAR = re.compile(r"^\s*(?P<author>[^\W\d_][^(),，]*?)\s*[,，]\s*(?P<year>" + YEAR + r")\b", re.I)
 DOI = re.compile(r"10\.\d{4,9}/[^\s<>\"{}]+(?<![.,;。])", re.I)
 DEF = re.compile(r"^[ \t]{0,3}\[\^([\w.-]+)\]:[ \t]*")
+SENTENCE_END = re.compile(r"[。！？；]+|[.!?;]+(?=\s|$)")
+QUANTITATIVE = re.compile(r"(?<![\w.])[+−-]?\d+(?:[.,]\d+)*(?:\s*[%％])?|\d+\s*(?:%|％|倍|次|人|组|例|项|年|天|秒|毫秒|个百分点)|[一二三四五六七八九十百]+(?:次|倍|个样本)")
+NEEDS_EVIDENCE = re.compile(r"\b(?:previous (?:work|studies)|prior (?:work|studies)|show(?:s|ed|n)?|demonstrat\w*|outperform\w*|significan\w*|first to)\b|既有研究|已有研究|研究表明|显著|首次|优于|提高|降低|相比|据报道", re.I)
 BIB_ENTRY = re.compile(r"@([a-zA-Z]+)\s*([({])")
 BIB_TOKEN = re.compile(r'\s+|\\.|[{}"#=,()%]|[^\s%\\{}"#=,()]+')
 TAG = re.compile(r"^\s*([A-Z][A-Z0-9])\s{0,3}-\s*(.*)$|^\s*(%[A-Z0-9@+])\s+(.*)$")
@@ -41,13 +56,15 @@ KIND = {name: kind for kind, tags in import_tables("types") for name in tags.spl
 def blank(text):
     return re.sub(r"[^\r\n]", " ", text)
 def masked(text, tex=False):
+    math = r"(?s:(?<!\\)\$\$.*?(?<!\\)\$\$)|(?<![\\$])\$(?!\$)[^$\n]+(?<!\\)\$(?!\$)"
     if tex:
         literal = r"(?s:\\begin\{(verbatim\*?|lstlisting|minted)\}.*?\\end\{\1\})|\\verb\*?([^\w\s])[^\n]*?\2"
-        return re.sub(r"(?<!\\)%[^\n]*|(?<=\\footnote)[ \t]*\[[^\]\n]*\]|(?<=\\caption)[ \t]*\[[^\]\n]*\]|" + literal, lambda m: blank(m[0]), text)
+        return re.sub(r"(?<!\\)%[^\n]*|(?<=\\footnote)[ \t]*\[[^\]\n]*\]|(?<=\\caption)[ \t]*\[[^\]\n]*\]|" + literal + "|" + math + r"|(?s:\\\(.*?\\\)|\\\[.*?\\\])", lambda m: blank(m[0]), text)
     outside = (blank(line) if covered else line for _, line, covered, _ in fenced_lines(text))
     noncite = r"(?s:<!--.*?-->)|(`+)[^\n]*?\1|\[[^\]\n]+\]\([^\n)]*\)|<https?://[^>\n]+>"
-    return re.sub(noncite, lambda m: blank(m[0]), "".join(outside))
-def split_manuscript(text, tex=False):
+    return re.sub(noncite + "|" + math, lambda m: blank(m[0]), "".join(outside))
+
+def bibliography_blocks(text, tex=False):
     scan, chunks = masked(text, tex), []
     for heading in HEAD.finditer(scan):
         if chunks and heading.start() < chunks[-1][1]:
@@ -58,10 +75,14 @@ def split_manuscript(text, tex=False):
         stop = re.compile(boundary, re.I).search(scan, heading.end())
         data_end = stop.start() if stop else len(text)
         end = stop.end() if stop and tex else data_end
-        chunks.append((heading.start(), end, text[heading.end():data_end], text.count("\n", 0, heading.end())))
-    for start, end, _, _ in reversed(chunks):
+        chunks.append((heading.start(), heading.end(), data_end, end))
+    return scan, chunks
+
+def split_manuscript(text, tex=False):
+    scan, chunks = bibliography_blocks(text, tex)
+    for start, _, _, end in reversed(chunks):
         scan = scan[:start] + blank(scan[start:end]) + scan[end:]
-    return scan, [(data, offset) for _, _, data, offset in chunks]
+    return scan, [(text[head:end], text.count("\n", 0, head)) for _, head, end, _ in chunks]
 def marker_refs(match):
     if match["num"]:
         refs = []
@@ -124,6 +145,8 @@ def bib_records(text):
                 quoted, literal = not quoted, True
             elif t == "{" or t == "}" and depth:
                 depth += 1 if t == "{" else -1
+                if depth > (1 if t == "{" else 0) or quoted:
+                    group.append(t)
                 literal = True
             elif quoted or depth or not t.isspace():
                 group.append(t)
@@ -148,6 +171,13 @@ def prose_record(value):
              or re.match(r"(.+?)[.。]\s*(.+?)\[(?:J|C|D|M|R|EB/OL)\]\.?(.*)", value, re.I)
              or re.match(r'(.+?)[,，]\s*["“](.+?)["”][,.]?\s*(.*)', value))
     authors, title, venue = parts.groups() if parts else ("", "", "")
+    if not parts and typ:
+        title = value[:typ.start()].strip()
+        venue = value[typ.end():].strip(" .。")
+    if not parts and not typ:
+        file_title = re.fullmatch(r"(.+?)[,，]\s*[^,，]+\.(?:md|txt|pdf)\s*\.?", value, re.I)
+        if file_title:
+            title = file_title[1].strip()
     extra = {}
     gbt = re.match(r"(.*?)\s*[,，]\s*\d{4}\s*[,，]\s*(\w+)(?:\(([^)]+)\))?\s*[:：]\s*([^.,;。\s]+)", venue)
     apa = re.match(r"\*?([^,*]+)\*?,\s*\*?(\w+)\*?(?:\(([^)]+)\))?,\s*(?:Article\s+)?([^.,;\s]+)", venue)
@@ -234,17 +264,22 @@ def compare(a, b):
     same_title = bool(titles(a) & titles(b))
     if not (same_title or same_doi):
         return None
+    conflicts = []
+    if same_doi and not same_title and titles(a) and titles(b):
+        conflicts.append("same DOI with conflicting titles")
     if a["kind"] != b["kind"] and "unknown" not in {a["kind"], b["kind"]}:
-        return "keep", "distinct publication types or versions"
+        conflicts.append("distinct publication types or versions")
     if a["raw_doi"] and b["raw_doi"] and not same_doi:
-        return "keep", "conflicting doi"
+        conflicts.append("conflicting DOI")
     for key in ("year", "volume", "issue", "pages", "article", "venue", "publisher", "eprint", "version"):
         if a[key] and b[key] and norm(a[key]) != norm(b[key]):
-            return "keep", f"conflicting {key}"
+            conflicts.append(f"conflicting {key}")
     names_a, names_b = ([tuple(map(norm, author.split(",", 1) if "," in author else author.rsplit(None, 1)[::-1]))
                        for author in row["authors"]] for row in (a, b))
     if names_a and names_b and names_a != names_b:
-        return "keep", "author lists or spellings differ"
+        conflicts.append("conflicting author lists or spellings")
+    if conflicts:
+        return "keep", " / ".join(conflicts)
     if same_title and same_doi:
         return "merge", "same normalized DOI with compatible identity fields"
     if (same_title and names_a and names_a == names_b and a["year"] and b["year"]
@@ -337,9 +372,238 @@ def library_rows(path, text):
         return ((row, None) for row in json_rows(read_json(text)))
     return {".bib": bib_records}.get(ext, text_records)(text)
 
+def contract_summary(case, task):
+    spec = case.get("output_contract")
+    scopes = [case, spec, *(case.get(k) for k in ("inputs", "constraints", "requirements", "formatting"))]
+    style_fields = {"citation_style", "target_citation_style", "reference_style", "bibliography_style", "target_style",
+                    "citation_format", "target_format", "style"}
+    explicit = [v for scope in scopes if isinstance(scope, dict) for k, v in scope.items() if k in style_fields]
+    styles_text = json.dumps(explicit, ensure_ascii=False) if explicit else task
+    styles = [STYLES[k] for k, pattern in STYLE_PATTERNS.items()
+              if re.search(pattern, styles_text, re.I) or f'"{k}"' in styles_text.casefold()]
+    paths = [
+        *(path for _, path in contract_artifacts(spec)),
+        *(path for _, path in case_artifacts(case)),
+        *re.findall(r"/app/output/[^\s`'\"><，。；、）\])]+", task),
+    ]
+    return {
+        "case_id": case["case_id"],
+        "runtime_required_keys": list(CORE),
+        "contract_required_keys": sorted({key for _, required in contract_fragments(spec) for key in required}),
+        "target_styles": styles,
+        "style_basis": "case fields" if explicit else "task text mentions",
+        "declared_style_values": explicit,
+        "deliverable_paths": list(dict.fromkeys(path.rstrip(".,;:") for path in paths if path.strip())),
+        "output_contract": spec,
+    }
+
+def sentence_ranges(line, hits):
+    spans = [(hit["column"] - 1, hit["column"] - 1 + len(hit["marker"])) for hit in hits]
+    start = 0
+    for match in SENTENCE_END.finditer(line):
+        if any(first <= match.start() < last for first, last in spans):
+            continue
+        end = match.end()
+        if match[0] == "." and re.search(r"\b(?:fig|eq|vol|no|pp|al)\.$", line[:end], re.I):
+            continue
+        if line[end:].lstrip().startswith(("[", "<sup>")):
+            continue
+        yield start, end
+        start = end
+    if start < len(line):
+        yield start, len(line)
+
+def claim_queue(body, scan, hits, labels, canonical, decisions, sources, evidence, records, previews):
+    by_line, by_title, by_doi, issues = (defaultdict(list) for _ in range(4))
+    for hit in hits:
+        by_line[hit["line"]].append(hit)
+    for row in canonical:
+        for title in sorted({norm(row["title"]), norm(row["alternate_title"])} - {""}):
+            if len(title) >= 6:
+                by_title[title[:6]].append((title, row["key"]))
+        if row["doi"]:
+            by_doi[row["doi"].casefold()].append(row["key"])
+    record_keys = {member: row["key"] for row in canonical for member in row["members"]}
+    for decision in (d for d in decisions if d["action"] == "keep"):
+        keys = list(dict.fromkeys(record_keys[i] for i in decision["records"]))
+        for key in keys:
+            issues[key].append(", ".join(keys) + ": " + decision["reason"])
+    rows = {row["key"]: row for row in canonical}
+    record_sources = {row["record_id"]: row["source_id"] for row in records}
+    author_year = defaultdict(list)
+    for row in canonical:
+        if row["authors"] and row["year"]:
+            author_year[norm(name_parts(row["authors"][0])[0]), row["year"]].append(row["key"])
+    source_ids = {source["path"]: source["source_id"] for source in sources}
+    corpus = defaultdict(list)
+    for path, data in evidence.items():
+        titles_in_corpus = {norm(path.stem)}
+        if path.suffix.lower() in {".md", ".markdown"}:
+            heading = re.search(r"^#\s+([^\n]+)", data.decode("utf-8-sig", errors="replace"), re.M)
+            if heading:
+                titles_in_corpus.add(norm(heading[1]))
+        for row in canonical:
+            if any(len(value) >= 6 for value in titles_in_corpus & {norm(row[x]) for x in ("key", "title", "alternate_title")}):
+                corpus[row["key"]].append(source_ids[str(path)])
+    sections = ["# Claim audit queue",
+                "Heuristic review queue. Confirm actual source passages and versions before editing. "
+                "A flagged statement may describe the manuscript's own results."]
+    selected = {}
+    for line_no, (raw, line) in enumerate(zip(body.splitlines(), scan.splitlines()), 1):
+        if not line.strip() or (not by_line[line_no] and re.match(r"^\s*(?:#{1,6}\s|\\(?:sub)*section\b)", line)):
+            continue
+        definition = DEF.match(line)
+        start_at = definition.end() if definition else 0
+        active = " " * start_at + line[start_at:]
+        for start, end in sentence_ranges(active, by_line[line_no]):
+            start += len(active[start:end]) - len(active[start:end].lstrip())
+            local = [hit for hit in by_line[line_no] if start <= hit["column"] - 1 < end and hit["kind"] != "nocite"]
+            plain = line[start:end]
+            for hit in reversed(local):
+                pos = hit["column"] - 1 - start
+                plain = plain[:pos] + " " * len(hit["marker"]) + plain[pos + len(hit["marker"]):]
+            dois = DOI.findall(plain)
+            plain = DOI.sub("", plain)
+            flags = ["existing citation"] if local else []
+            if QUANTITATIVE.search(plain):
+                flags.append("numeric claim")
+            if dois or NEEDS_EVIDENCE.search(plain):
+                flags.append("evidence cue")
+            if not flags:
+                continue
+            if not local:
+                flags.append("no inline citation detected")
+            candidates = defaultdict(list)
+            unmatched, ambiguous = [], []
+            for hit in local:
+                for ref in hit["refs"]:
+                    if hit["kind"] == "author_year":
+                        name, year = ref.rsplit("|", 1)
+                        surname = re.split(r"\s+(?:et al\.?|and|&)(?:\s+|$)", name, maxsplit=1, flags=re.I)[0]
+                        keys = author_year[norm(surname), year[:4]]
+                    else:
+                        keys = labels.get(str(ref), ())
+                    if not keys:
+                        unmatched.append(str(ref))
+                    if len(keys) > 1:
+                        ambiguous.append(str(ref))
+                    for key in keys:
+                        candidates[key].append(f"marker {ref}")
+            for doi in dois:
+                for key in by_doi[doi.casefold()]:
+                    candidates[key].append("DOI")
+            normalized = norm(plain)
+            prefixes = dict.fromkeys(normalized[i:i + 6] for i in range(len(normalized) - 5))
+            for prefix in prefixes:
+                for title, key in by_title.get(prefix, ()):
+                    if title in normalized:
+                        candidates[key].append("title")
+            sections.append(f"## L{line_no}:{start + 1} · " + " / ".join(flags))
+            sections.append("> " + raw[start:end].strip())
+            if unmatched:
+                sections.append("- Unmatched markers: " + ", ".join(dict.fromkeys(unmatched)))
+            if not candidates:
+                sections.append("- No automatic candidate. Inspect the available evidence.")
+            if ambiguous:
+                sections.append("- Ambiguous markers: " + ", ".join(dict.fromkeys(ambiguous)))
+            for key, reasons in candidates.items():
+                selected.setdefault(key, None)
+                row = rows[key]
+                origins = sorted({record_sources[i] for i in row["members"]} | set(corpus[key]))
+                sections.append(f"- {key} ({', '.join(dict.fromkeys(reasons))}; sources {', '.join(origins)}; "
+                                f"four style previews below) — {row['title'] or 'title missing'}")
+                sections.extend(f"  - Identity conflict or version review: {message}" for message in dict.fromkeys(issues[key]))
+    if selected:
+        sections.append("## Candidate previews")
+    for key in selected:
+        sections.append(f"### {key}")
+        for style, label in STYLES.items():
+            sections.append(f"**{label}**\n\n~~~text\n{previews[key][style]}\n~~~")
+    return "\n\n".join(sections) + "\n"
+
+def renumber(body, tex, hits, records, labels, is_docx):
+    numbers = list(dict.fromkeys(ref for hit in hits if hit["kind"] == "number" for ref in hit["refs"]))
+    old_to_new = {old: i for i, old in enumerate(numbers, 1)}
+    by_key = Counter(row["key"] for row in records if row["key"] and not row["key"].isdigit())
+    key_hits = Counter(ref for hit in hits if hit["kind"] == "key" for ref in hit["refs"])
+    nocite = list(dict.fromkeys(ref for hit in hits if hit["kind"] == "nocite" for ref in hit["refs"]))
+    plan = {
+        "old_to_new": old_to_new,
+        "new_to_old": {new: old for old, new in old_to_new.items()},
+        "orphan_numbers": [old for old in numbers if not labels.get(str(old))],
+        "ambiguous_numbers": {old: labels[str(old)] for old in numbers if len(labels.get(str(old), ())) > 1},
+        "key_diagnostics": {
+            "orphan_keys": sorted((key_hits.keys() | set(nocite)) - by_key.keys() - {"*"}),
+            "repeated_keys_in_text": {key: count for key, count in key_hits.items() if count > 1},
+            "duplicate_library_keys": {key: count for key, count in by_key.items() if count > 1},
+            "unused_keys": sorted(by_key.keys() - key_hits.keys() - set(nocite)) if "*" not in nocite else [],
+            "nocite": nocite,
+        },
+        "unparsed_numeric_markers": [hit for hit in hits if hit["kind"] == "number" and not hit["refs"]],
+        "projection": "DOCX extracted paragraphs" if is_docx else "LaTeX source" if tex else "plain text",
+        "bibliography_number_changes": {},
+        "blockers": [],
+    }
+    if plan["ambiguous_numbers"]:
+        plan["blockers"].append("Resolve conflicting identities for shared old numbers before rewriting.")
+    if plan["unparsed_numeric_markers"]:
+        plan["blockers"].append("Resolve unparsed numeric ranges before rewriting.")
+    edits, offsets = [], [0, *(m.end() for m in re.finditer(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]", body))]
+    for hit in (h for h in hits if h["kind"] == "number" and h["refs"]):
+        begin = offsets[hit["line"] - 1] + hit["column"] - 1
+        before = hit["marker"]
+        after = re.sub(r"\[[^\]]+\]", "[" + ", ".join(str(old_to_new[old]) for old in hit["refs"]) + "]", before, count=1)
+        edits.append((begin, begin + len(before), after))
+    _, blocks = bibliography_blocks(body, tex)
+    numeric_blocks = []
+    for _, start, end, _ in blocks:
+        chunk = body[start:end]
+        lines = chunk.splitlines(keepends=True)
+        rows = [(line, ROW.fullmatch(line.rstrip("\r\n"))) for line in lines if line.strip()]
+        numbered = [(line, match) for line, match in rows if match and (match[1] or match[2]).isascii() and (match[1] or match[2]).isdigit()]
+        if numbered:
+            if len(numbered) != len(rows):
+                plan["blockers"].append("Embedded numbered bibliography mixes numbered rows with other text. Review and synchronize manually.")
+            numeric_blocks.append((start, end, chunk, numbered))
+    if numbers and numeric_blocks:
+        counts = Counter(int(match[1] or match[2]) for _, _, _, rows in numeric_blocks for _, match in rows)
+        if len(numeric_blocks) > 1 or any(count > 1 for count in counts.values()):
+            plan["blockers"].append("Embedded numbering is repeated or split across sections. Resolve section scope manually.")
+        if not plan["blockers"]:
+            start, end, chunk, rows = numeric_blocks[0]
+            bib_map = {old: old_to_new[old] for old in counts if old in old_to_new}
+            bib_map.update({old: i for i, old in enumerate((old for old in counts if old not in old_to_new), len(numbers) + 1)})
+            plan["bibliography_number_changes"] = bib_map
+            plan["uncited_embedded_numbers"] = [old for old in counts if old not in old_to_new]
+            replacements = []
+            for line, match in rows:
+                first, stop = match.span(1 if match[1] else 2)
+                new = bib_map[int(line[first:stop])]
+                replacements.append((new, line[:first] + str(new) + line[stop:].rstrip("\r\n")))
+            row_texts = iter(line for _, line in sorted(replacements))
+            revised = "".join((next(row_texts) + line[len(line.rstrip("\r\n")):]) if line.strip() else line
+                              for line in chunk.splitlines(keepends=True))
+            edits.append((start, end, revised))
+    plan["rewrite_applied"] = bool(edits) and not plan["blockers"]
+    if plan["blockers"]:
+        return plan, body
+    fragments, cursor = [], 0
+    for start, end, replacement in sorted(edits):
+        fragments.extend((body[cursor:start], replacement))
+        cursor = end
+    fragments.append(body[cursor:])
+    return plan, "".join(fragments)
+
 def run(args):
+    work = safe_work(args.work_dir)
+    names = WORK_FILES + (RENUMBER_FILES if args.renumber else ())
+    targets = {name: work / name for name in names}
+    if any(protected(path) for path in targets.values()):
+        raise ValueError("workbench target overlaps /input or /app/output")
+    if protected(args.case_json, FINAL_DIR):
+        raise ValueError("case file overlaps /app/output")
     case_path = args.case_json.resolve()
-    work, task = safe_work(args.work_dir, case_path), (args.task_md or case_path.with_name("task.md")).resolve()
+    task = (args.task_md or case_path.with_name("task.md")).resolve()
     case_bytes = case_path.read_bytes()
     case = read_json(case_bytes.decode("utf-8-sig"))
     if not isinstance(case, dict) or type(case.get("case_id")) not in (str, int) or not str(case["case_id"]).strip():
@@ -348,24 +612,33 @@ def run(args):
     containers = [case, *(case[k] for k in ("inputs", "input", "materials", "files") if isinstance(case.get(k), dict))]
     def declared(keys):
         return list(declared_paths(containers, keys, root))
-    found = sorted(p.resolve() for p in root.rglob("*") if p.is_file() and not p.resolve().is_relative_to(work))
+    def discover():
+        for path in sorted(root.rglob("*")):
+            if protected(path, FINAL_DIR) or path.name in (*WORK_FILES, *RENUMBER_FILES, "result.json", "verify_report.json"):
+                continue
+            resolved = path.resolve()
+            if resolved.is_relative_to(work) and not root.is_relative_to(work):
+                continue
+            if resolved.is_file():
+                yield resolved
     libraries = args.bib or declared("bib bib_files library library_path reference_library bibliography bibliography_files reference_files")
-    libraries = libraries or [p for p in found if p.suffix.lower() in {".bib", ".ris", ".enw", ".cnki"} or
+    libraries = libraries or [p for p in discover() if p.suffix.lower() in {".bib", ".ris", ".enw", ".cnki"} or
                               p.suffix.lower() in {".txt", ".md", ".json"} and re.search(r"bib|reference|library|cnki|文献|知网", p.stem, re.I)]
     libraries = {p.resolve(): None for p in libraries}
-    evidence = {*map(Path.resolve, args.source), *declared("source_files evidence_files")}
+    evidence = {*map(Path.resolve, args.source), *declared("source_files evidence_files corpus corpus_files")}
     drafts = [args.manuscript.resolve()] if args.manuscript else declared("manuscript manuscript_path manuscript_file draft draft_path draft_file")
     supported = TEXT | {".docx"}
-    drafts = list(dict.fromkeys(drafts or [p for p in found if p.suffix.lower() in supported and p not in {task, *libraries, *evidence}]))
+    drafts = list(dict.fromkeys(drafts or [p for p in discover() if p.suffix.lower() in supported and p not in {task, *libraries, *evidence}]))
     if len(drafts) != 1 or drafts[0].suffix.lower() not in supported:
         raise ValueError(f"Select one .md/.txt/.tex/.docx draft with --manuscript; found {drafts}")
     draft = drafts[0]
     inputs = dict.fromkeys((case_path, task, draft, *libraries, *sorted(evidence)))
-    outline, workbench = [work / name for name in ("citation_outline.json", "citation_workbench.md")]
-    if outline in inputs or workbench in inputs:
+    if any(protected(path, FINAL_DIR) for path in inputs):
+        raise ValueError("declared input overlaps /app/output")
+    if any(path.resolve() in inputs or path in inputs for path in targets.values()):
         raise ValueError("workbench filenames would overwrite an input")
     inputs = {p: case_bytes if p == case_path else p.read_bytes() for p in inputs}
-    inputs[task].decode("utf-8-sig")
+    task_text = inputs[task].decode("utf-8-sig")
     tex = draft.suffix.lower() == ".tex"
     body, locations = docx_text(inputs[draft]) if draft.suffix.lower() == ".docx" else (inputs[draft].decode("utf-8-sig"), [])
     scan, embedded = split_manuscript(body, tex)
@@ -387,8 +660,8 @@ def run(args):
     canonical, decisions = group_records(records)
     labels = defaultdict(list)
     for row in canonical:
-        for alias in row["aliases"]:
-            labels[alias].append(row["key"])
+        for alias in dict.fromkeys((*row["aliases"], row["key"])):
+            labels.setdefault(alias, []).append(row["key"])
     hits = markers(body, tex, scan)
     hits = [{**hit, "location": locations[hit["line"] - 1]} for hit in hits] if locations else hits
     sequence = list(dict.fromkeys(ref for hit in hits if hit["kind"] != "nocite" for ref in hit["refs"]))
@@ -399,22 +672,39 @@ def run(args):
         same_year[author_dates[row["key"]]].append(row["key"])
     suffixes = {key: chr(97 + i) for keys in same_year.values() if 1 < len(keys) <= 26 for i, key in enumerate(keys)}
     sections = ["# Citation workbench\n\nProvisional numbering and formatting. Check against the final manuscript and source."]
+    preferred = {key: None for ref in sequence for key in labels.get(str(ref), ()) if len(labels[str(ref)]) == 1}
+    order = {key: i for i, key in enumerate(preferred)}
+    numeric_order = sorted(canonical, key=lambda row: order.get(row["key"], len(order)))
+    previews = defaultdict(dict)
     for style, title in STYLES.items():
-        ordered = apa_order if style == "apa" else canonical
-        rows = "\n\n".join(format_entry(row, style, i, suffixes.get(row["key"], "")) for i, row in enumerate(ordered, 1))
-        sections.append(f"## {title}\n\n" + ("~~~bibtex\n" + rows + "\n~~~" if style == "bibtex" else rows))
-    save(outline, {"case_id": case["case_id"], "sources": sources, "records": records, "canonical": canonical,
-                   "decisions": decisions, "warnings": warnings, "markers": hits, "first_appearance": sequence,
-                   "label_candidates": dict(labels), "apa_year_suffixes": suffixes})
-    save(workbench, "\n\n".join(sections) + "\n")
-    print(f"{len(records)} source records, {len(canonical)} candidates, {len(hits)} markers; {outline}")
+        ordered = apa_order if style == "apa" else numeric_order
+        for i, row in enumerate(ordered, 1):
+            previews[row["key"]][style] = format_entry(row, style, i, suffixes.get(row["key"], ""))
+        formatted = "\n\n".join(previews[row["key"]][style] for row in ordered)
+        sections.append(f"## {title}\n\n" + ("~~~bibtex\n" + formatted + "\n~~~" if style == "bibtex" else formatted))
+    outputs = {
+        "citation_outline.json": {"case_id": case["case_id"], "sources": sources, "records": records, "canonical": canonical,
+                                  "decisions": decisions, "warnings": warnings, "markers": hits, "first_appearance": sequence,
+                                  "label_candidates": dict(labels), "apa_year_suffixes": suffixes},
+        "citation_workbench.md": "\n\n".join(sections) + "\n",
+        "contract_summary.json": contract_summary(case, task_text),
+        "claim_audit_queue.md": claim_queue(body, scan, hits, labels, canonical, decisions, sources,
+                                           {p: inputs[p] for p in sorted(evidence)}, records, previews),
+    }
+    if args.renumber:
+        plan, revised = renumber(body, tex, hits, records, labels, draft.suffix.lower() == ".docx")
+        outputs.update(zip(RENUMBER_FILES, (plan, revised)))
+    for name, content in outputs.items():
+        save(targets[name], content)
+    print(f"{len(records)} source records, {len(canonical)} candidates, {len(hits)} markers; {work}")
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     for name, default in (("case-json", "/input/case.json"), ("task-md", None), ("work-dir", "/app/work"), ("manuscript", None)):
         cli.add_argument("--" + name, type=Path, default=default)
     for flag in ("--bib", "--source"):
         cli.add_argument(flag, nargs="+", action="extend", type=Path, default=[])
+    cli.add_argument("--renumber", "--plan-renumber", action="store_true", help="also write a work-only renumber plan and draft")
     try:
         run(cli.parse_args())
-    except (ValueError, OSError, BadZipFile, ET.ParseError, KeyError, RecursionError) as error:
+    except (ValueError, OSError, RuntimeError, BadZipFile, ET.ParseError, KeyError) as error:
         raise SystemExit(f"parse_citations_pro: {error}")

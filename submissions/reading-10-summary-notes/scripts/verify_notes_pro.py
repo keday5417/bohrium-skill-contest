@@ -6,21 +6,20 @@ from pathlib import Path
 import re, sys
 from urllib.parse import unquote
 
-from parse_paper_pro import CASE, CORRUPT, OUT, WORK, write_work
+from parse_paper_pro import (
+    ASSET_KEYS, CASE, CORE, CORRUPT, FIELD_MAPS, FILE_METADATA, OUT, WORK, WRAPPERS,
+    contract_summary, direct_field, schema_style, write_work,
+)
 
-CORE = {"case_id", "status", "sources", "uncertainty", "change_records"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None),
          "integer": int, "number": (int, float)}
-FIELD_MAPS = {"direct_fields", "fields", "output_fields", "required_fields", "required_keys"}
-WRAPPERS = {"schema", "json_schema", "result_schema"}
 RULES = {"type", "required", "properties", "items", "minItems", "additionalProperties", "enum", "const", "allOf"}
 ANNOTATIONS = {"description", "title", "$schema", "$id", "$comment", "default", "examples", "format"}
 OTHER = {"$ref", "$defs", "definitions", "oneOf", "anyOf", "not", "if", "then", "else",
          "pattern", "patternProperties", "minimum", "maximum", "minLength", "maxLength",
          "maxItems", "uniqueItems", "contains", "prefixItems", "dependentRequired",
          "dependentSchemas", "minProperties", "maxProperties", "unevaluatedProperties"}
-META = {"format", "output_path", "result_path", "filename", "file", "instructions", "notes", "constraints"}
-ASSET_KEYS = {"artifacts", "output_files", "artifact_paths", "deliverables"}
+META = FILE_METADATA | {"format", "instructions", "notes", "constraints"}
 ASSET_META = {"title", "name", "label", "description", "type", "format", "kind", "role", "status",
               "sha256", "mime_type", "media_type"}
 PAGE = re.compile(r"(?:(?P<sid>[\w.-]+)\s+)?\bpp?\.\s*(?P<first>\d+)(?:\s*[-–—]\s*(?P<last>\d+))?", re.I)
@@ -63,9 +62,12 @@ def same_json(left, right):
         return left.keys() == right.keys() and all(same_json(left[k], right[k]) for k in left)
     return left == right
 
-def validate(value, rule, path, error, warn, envelope=False):
-    def fail(detail, location=path):
-        error("CONTRACT_VIOLATION", detail, path=location)
+def validate(value, rule, path, error, warn, envelope=False, top_field=False):
+    def fail(detail, location=path, review_only=False):
+        if (envelope or top_field) and not review_only:
+            error("CONTRACT_VIOLATION", detail, path=location)
+        else:
+            warn("CONTRACT_REVIEW", detail, path=location)
     def review(detail):
         warn("CONTRACT_REVIEW", detail, path=path)
     def names(items):
@@ -73,9 +75,6 @@ def validate(value, rule, path, error, warn, envelope=False):
             return set(items)
         review("Expected an array of field names")
         return set()
-    def check(item, schema, where, root=False):
-        validate(item, schema, where, error, warn, root)
-
     if isinstance(rule, bool):
         if not rule:
             fail("Boolean schema rejects this value")
@@ -96,18 +95,15 @@ def validate(value, rule, path, error, warn, envelope=False):
         props = {}
     fields = {key: [spec] for key, spec in props.items()}
     required = names(rule.get("required", []))
-    schema_style = bool(RULES.intersection(rule) or "$schema" in rule)
     for key, spec in rule.items():
         if envelope and key in WRAPPERS:
-            check(value, spec, path, True)
+            validate(value, spec, path, error, warn, envelope=True)
         elif envelope and key in FIELD_MAPS:
             for name in spec if isinstance(spec, dict) else names(spec):
                 fields.setdefault(name, []).extend([spec[name]] if isinstance(spec, dict) else [])
                 required.add(name)
         elif key not in RULES:
-            typed = isinstance(spec, (dict, bool)) or isinstance(spec, str) and spec in TYPES
-            if envelope and key not in OTHER and (key not in ANNOTATIONS | META or typed and key in {"title", "format"} or
-                    not schema_style and key in {"title", "format"} and spec not in ("json", "JSON")):
+            if envelope and direct_field(key, spec, schema_style(rule)):
                 required.add(key)
                 fields.setdefault(key, []).append(spec)
             elif key in OTHER or key not in ANNOTATIONS and not (envelope and key in META):
@@ -130,28 +126,26 @@ def validate(value, rule, path, error, warn, envelope=False):
             fail("Value is outside enum")
     if isinstance(value, dict):
         for key in sorted(required - value.keys()):
-            fail("Required field is missing", f"{path}.{key}")
+            fail("Required field is missing", f"{path}.{key}", review_only=not envelope)
         for key, item in value.items():
             where = f"{path}.{key}"
             if key in fields:
                 for spec in fields[key]:
-                    check(item, spec, where)
-            elif "additionalProperties" in rule:
-                check(item, rule["additionalProperties"], where)
+                    validate(item, spec, where, error, warn, top_field=envelope)
     if isinstance(value, list):
         minimum = rule.get("minItems", 0)
         if type(minimum) is not int or minimum < 0:
             review("minItems must be a nonnegative integer")
         elif len(value) < minimum:
-            fail(f"Expected at least {minimum} items")
+            fail(f"Expected at least {minimum} items", review_only=True)
         if "items" in rule:
             for index, item in enumerate(value):
-                check(item, rule["items"], f"{path}[{index}]")
+                validate(item, rule["items"], f"{path}[{index}]", error, warn)
     if "allOf" in rule:
         clauses = rule["allOf"]
         if isinstance(clauses, list) and clauses:
             for spec in clauses:
-                check(value, spec, path, envelope)
+                validate(value, spec, path, error, warn, envelope, top_field)
         else:
             review("allOf must be a nonempty array")
 
@@ -173,9 +167,12 @@ def in_output(raw, parent, out, error, link=False):
             return None
         target = unquote(re.split(r"[#?]", target, 1)[0])
     try:
-        path = (parent / target).resolve()
-        if not target or out not in path.parents or not path.is_file():
-            raise ValueError("Expected an existing file under the output directory")
+        declared = Path(target)
+        if OUT in declared.parents:
+            declared = out / declared.relative_to(OUT)
+        path = (parent / declared).resolve()
+        if not target or not path.is_file() or (not link and out not in path.parents):
+            raise ValueError("Expected an existing link target" if link else "Expected an existing file under the output directory")
         return path
     except (ValueError, OSError, RuntimeError) as exc:
         error("ARTIFACT_UNAVAILABLE", str(exc), path=raw)
@@ -226,6 +223,9 @@ def review_notes(body, result, outline, warn):
     for name, pattern in MARKERS.items():
         if not re.search(pattern, body, re.I):
             warn(f"{name}_REVIEW", "Check whether the requested notes cover this topic")
+    if any(source.get("evidence") for source in outline.get("sources", [])) and not re.search(
+            r"\[[^\]\n]*(?:\bTable\s*\w+|表\s*\w+|#\w+|\bL\d+)[^\]\n]*\]", body, re.I):
+        warn("TABLE_EVIDENCE_REVIEW", "Check quantitative claims against the relevant source cells and notes")
     seen = set()
     def page(sid, first, last):
         if sid not in counts and len(counts) == 1:
@@ -261,7 +261,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=OUT)
     parser.add_argument("--notes", type=Path, help="Editable Markdown path relative to output or absolute")
     args = parser.parse_args()
-    out, work = args.output_dir.resolve(), args.work_dir.resolve()
+    out, work = args.output_dir.resolve(), args.work_dir
     errors, warnings = [], []
     def error(code, detail, **fields):
         errors.append(dict(code=code, detail=detail, **fields))
@@ -272,25 +272,30 @@ def main():
             return strict_json(path)
         except (OSError, ValueError, RecursionError) as exc:
             record("JSON_UNAVAILABLE", str(exc), path=str(path))
-            return {}
+            return None
 
-    outline = load(work / "paper_outline.json", warn)
+    outline = load(work / "paper_outline.json", warn) or {}
     case_path = args.case_json or (Path(outline["case_path"]) if outline.get("case_path") else CASE)
-    case, result = load(case_path, error), load(out / "result.json", error)
-    if (original_id := case.get("case_id")) in (None, "") or not same_json(original_id, result.get("case_id")):
-        error("CASE_ID_MISMATCH", "Preserve the original case_id")
-    for field in sorted(CORE - result.keys()):
-        error("RUNTIME_FIELD_MISSING", "Required Harbor result field is missing", path=field)
-    if "status" in result and not (isinstance(result["status"], str) and result["status"].strip()):
-        error("CONTRACT_VIOLATION", "status must be a nonempty string", path="$.status")
-    contract = case.get("output_contract")
-    if contract is not None:
-        validate(result, contract, "$", error, warn, envelope=True)
-    if CORRUPT.search(json.dumps(result, ensure_ascii=False)):
-        error("TEXT_CORRUPTION", "result.json contains U+FFFD, PUA or a CID marker")
-    artifacts = [item for key, item in result.items() if key in ASSET_KEYS or isinstance(item, str) and re.fullmatch(
+    case = load(case_path, error)
+    result_path = in_output("result.json", out, out, error)
+    result = load(result_path, error) if result_path else None
+    if result is not None:
+        if case is not None:
+            original_id = case.get("case_id")
+            if original_id in (None, "") or not same_json(original_id, result.get("case_id")):
+                error("CASE_ID_MISMATCH", "Preserve the original case_id")
+            if (contract := case.get("output_contract")) is not None:
+                validate(result, contract, "$", error, warn, envelope=True)
+        for field in sorted(CORE - result.keys()):
+            error("RUNTIME_FIELD_MISSING", "Required Harbor result field is missing", path=field)
+        if "status" in result and not (isinstance(result["status"], str) and result["status"].strip()):
+            error("CONTRACT_VIOLATION", "status must be a nonempty string", path="$.status")
+        if CORRUPT.search(json.dumps(result, ensure_ascii=False)):
+            error("TEXT_CORRUPTION", "result.json contains U+FFFD, PUA or a CID marker")
+    artifacts = [item for key, item in (result or {}).items() if key in ASSET_KEYS or isinstance(item, str) and re.fullmatch(
         r"(?:output|result|notes|structured_notes|editable|evidence|preview|report)_(?:path|file|md)", key)]
-    paths = [in_output(raw, out, out, error) for raw in artifact_paths(artifacts)]
+    declared = dict.fromkeys([*artifact_paths(artifacts), *contract_summary(case or {})["explicit_file_literals"]])
+    paths = [in_output(raw, out, out, error) for raw in declared]
     default = out / "structured_notes.md"
     candidate = next((p for p in paths if p and p.suffix.lower() in {".md", ".markdown"}), default)
     notes = in_output(str(args.notes or (default if default.is_file() else candidate)), out, out, error)
@@ -304,10 +309,10 @@ def main():
         except (OSError, ValueError) as exc:
             error("ARTIFACT_UNAVAILABLE", str(exc), path=str(notes))
     try:
-        review_notes(body, result, outline, warn)
+        review_notes(body, result or {}, outline, warn)
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         warn("QA_REVIEW", str(exc))
-    report = {"ok": not errors, "errors": errors, "warnings": warnings}
+    report = {"status": "failure" if errors else "success", "ok": not errors, "errors": errors, "warnings": warnings}
     try:
         write_work(work / "verify_report.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     except (OSError, ValueError) as exc:

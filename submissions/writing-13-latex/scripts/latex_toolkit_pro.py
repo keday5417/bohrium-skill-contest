@@ -13,10 +13,26 @@ from tempfile import NamedTemporaryFile, mkdtemp
 from xml.etree import ElementTree
 
 sys.dont_write_bytecode = True
-from verify_latex_pro import GARBLED, INCLUDE, fingerprint, input_path, read_json, strip_tex, write_json, write_text
+from verify_latex_pro import (
+    ENVELOPE, GARBLED, INCLUDE, fingerprint, input_path, read_json, required_keys, source_structure,
+    strip_tex, write_json, write_text,
+)
 
 ENGINES = ("pdflatex", "xelatex", "lualatex", "tectonic")
-TOOLS = ENGINES + ("latexmk", "bibtex", "biber", "kpsewhich", "fc-list", "pdfinfo", "pdftotext", "pdftohtml", "pdftoppm")
+TOOLS = ENGINES + ("latexmk", "bibtex", "biber", "kpsewhich", "fc-list", "pdfinfo", "pdftotext", "pdftohtml", "pdftoppm", "pdffonts")
+INPUT_ROOT = Path("/input")
+OUTPUT_ROOT = Path("/app/output")
+WORK_ROOT = Path("/app/work")
+ENGINE_KEYS = {"engine", "tex_engine", "latex_engine", "target_engine", "required_engine", "compiler"}
+PATH_KEYS = {"path", "file", "filename", "output_path", "artifact_path", "artifact_paths", "target_path", "target_paths",
+             "output_dir", "main_tex", "editable_artifacts", "artifacts", "outputs", "deliverables", "pdf", "tex"}
+IO_PATH = r'(?:"([^"\r\n]+)"|\{+\s*([^{}\r\n]+?)\s*\}+|([^\s{}%]+))'
+TEX_IO = (
+    (True, re.compile(r"\\openout\s*(?:\\[\w@]+|\d+)\s*=?\s*" + IO_PATH)),
+    (True, re.compile(r"\\begin\s*\{filecontents\*?\}\s*(?:\[[^\]]*\]\s*)?" + IO_PATH)),
+    (False, re.compile(r"\\openin\s*(?:\\[\w@]+|\d+)\s*=?\s*" + IO_PATH)),
+    (False, re.compile(r"\\(?:input|include)\b\s*" + IO_PATH)),
+)
 DEPS = {"documentclass": ".cls", "LoadClass": ".cls", "usepackage": ".sty", "RequirePackage": ".sty",
         "bibliography": ".bib", "addbibresource": ".bib", "bibliographystyle": ".bst", "includegraphics": ""}
 DECL = re.compile(r"\\(" + "|".join(DEPS) + r")\*?\s*(?:\[([^\]]*)\]\s*)?\{([^{}#\\]+)\}")
@@ -37,6 +53,7 @@ RULES = (
     ("overfull_hbox", r"Overfull \\hbox"),
     ("overfull_vbox", r"Overfull \\vbox"),
     ("rerun_needed", r"Rerun to get|Label\(s\) may have changed|(?:re\)?run|rerun) (?:LaTeX|Biber|BibTeX)|still seems to need another pass"),
+    ("font_warning", r"Font Warning:|Missing character: There is no|Some font shapes were not available"),
     ("tex_error", r"^!|LaTeX Error:|^Emergency stop|^error:|TeX capacity exceeded"),
 )
 FIXES = {
@@ -55,6 +72,85 @@ LOC = re.compile(r"^(?:error:\s*|warning:\s*)?(.+?\.(?:tex|sty|cls|bib|bbl|bst|d
 SHORT_LOC = re.compile(r"^(?:error|warning):\s+([^:]+):(\d+):\s*", re.I)
 OPEN = re.compile(r"\((?:\"([^\"]+\.(?:tex|sty|cls|bbl|def|fd))\"|([^()\s]+\.(?:tex|sty|cls|bbl|def|fd)))(?=[\s)]|$)", re.I)
 UNSTABLE = {"undefined_citation", "undefined_reference", "rerun_needed"}
+
+def protected_write(path):
+    candidates = Path(os.path.abspath(path)), path.resolve()
+    return any(candidate.is_relative_to(base) for root in (INPUT_ROOT, OUTPUT_ROOT)
+               for base in (root, root.resolve()) for candidate in candidates)
+
+def protected_result(path):
+    result = OUTPUT_ROOT / "result.json"
+    if path.resolve() in {result, result.resolve()} or Path(os.path.abspath(path)) == result:
+        return True
+    return result.is_file() and path.is_file() and path.samefile(result)
+
+def protected_tex_io(project):
+    # Tectonic can export TeX-generated files to literal absolute paths even in untrusted mode.
+    for path in project.rglob("*"):
+        if not path.is_file() or path.suffix.lower() not in TEX_SOURCE:
+            continue
+        source = strip_tex(path.read_text(encoding="utf-8-sig", errors="replace"))
+        for writes, pattern in TEX_IO:
+            for match in pattern.finditer(source):
+                name = next(group for group in match.groups() if group)
+                if "\\" in name:
+                    continue
+                target = project / name
+                if (protected_write(target) if writes else protected_result(target)):
+                    loc = f"{path.relative_to(project)}:{source.count(chr(10), 0, match.start()) + 1}"
+                    yield {"code": "PROTECTED_TEX_IO", "file": loc, "message": f"{loc} requests protected file I/O: {name}"}
+
+def contract_summary(case, args):
+    contract = case.get("output_contract")
+    engine_hints, path_hints = {}, {}
+    def scan(value, loc, stack=()):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                scan(item, f"{loc}.{key}", (*stack, key))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                scan(item, f"{loc}[{index}]", stack)
+        elif isinstance(value, str):
+            keys = set(stack)
+            if keys & ENGINE_KEYS and value.lower() in ENGINES:
+                engine_hints[loc] = value.lower()
+            if (keys & PATH_KEYS or any(key.endswith(("_path", "_paths")) for key in keys)) and (
+                    value == str(OUTPUT_ROOT) or value.startswith(str(OUTPUT_ROOT) + "/")
+                    or re.fullmatch(r"[^\r\n{}<>]+\.(?:tex|pdf|png|json|zip|bib|cls|sty|md)", value, re.I)):
+                path_hints[loc] = value
+    scan(case, "$")
+    distinct = set(engine_hints.values())
+    return {"case_id": case.get("case_id"), "output_contract": contract,
+            "required_top_level_keys": sorted(required_keys(contract)),
+            "runtime_required_keys": sorted(ENVELOPE),
+            "target_engine": args.engine or (next(iter(distinct)) if len(distinct) == 1 else None),
+            "engine_declarations": engine_hints, "target_artifact_paths": sorted(set(path_hints.values())),
+            "artifact_path_declarations": path_hints}
+
+def static_diagnostics(texts, root):
+    findings = []
+    def note(code, path, message):
+        findings.append({"code": code, "location": path, "message": message})
+    source_structure({p: text for p, text in texts.items() if p.suffix.lower() in TEX_SOURCE}, root, note)
+    definitions = set(re.findall(
+        r"\\(?:def|gdef|edef|xdef|let|(?:re|provide)?newcommand|renewcommand|providecommand|(?:New|Renew|Provide)DocumentCommand)"
+        r"\*?\s*\{?\s*\\([A-Za-z@]+)", "\n".join(texts.values())))
+    macros = {"toprule": "booktabs", "midrule": "booktabs", "bottomrule": "booktabs", "cmidrule": "booktabs",
+              "dfrac": "amsmath", "eqref": "amsmath", "operatorname": "amsmath", "includegraphics": "graphicx",
+              "qty": "siunitx", "SI": "siunitx", "setmainfont": "fontspec", "setCJKmainfont": "xeCJK"}
+    packages = set(re.findall(r"\b[\w-]+\b", "\n".join(match[3] for text in texts.values()
+                   for match in DECL.finditer(text) if match[1] in {"usepackage", "RequirePackage"})))
+    commands = re.compile(r"\\(" + "|".join(macros) + r"|setsansfont|setmonofont)\b(?:\s*\[[^\]]*\])?(?:\s*\{([^{}]+)\})?")
+    for path, source in texts.items():
+        for match in commands.finditer(source):
+            command, arg = match.groups()
+            loc = f"{path.relative_to(root) if path.is_relative_to(root) else path.name}:{source.count(chr(10), 0, match.start()) + 1}"
+            if command.startswith("set") and arg:
+                note("font_declaration", loc, f"{command} requests {arg}; confirm font availability in the chosen engine.")
+            package = macros.get(command, "fontspec")
+            if command not in definitions and package not in packages:
+                note("possible_undefined_macro", loc, f"\\{command} often comes from {package}; check the engine, class and dependencies.")
+    return findings
 
 def run(command, cwd, seconds, env=None):
     with subprocess.Popen(command, cwd=cwd, env=env, start_new_session=True, stdout=subprocess.PIPE,
@@ -149,7 +245,7 @@ def inspect(root, main, host=None):
                     prefixes = [""] + (re.findall(r"\{([^{}]+)\}", graphics[1]) if graphics else [])
                     choices = [str(Path(base) / (literal + suf)) for base in prefixes
                                for suf in ("", ".pdf", ".png", ".jpg", ".jpeg", ".eps")]
-                found = next((p for c in choices if (p := input_path(root, path.parent, c))), None)
+                found = next((p for c in choices if (p := input_path(root, path.parent, c)) and not protected_result(p)), None)
                 edges.append({"kind": directive, "from": str(path.relative_to(root)) if path.is_relative_to(root) else path.name,
                               "line": text.count(chr(10), 0, match.start()) + 1, "target": literal,
                               "local": str(found.relative_to(root)) if found else None})
@@ -157,22 +253,22 @@ def inspect(root, main, host=None):
                     queue.append(found)
     return texts, edges, seen
 
-def source_files(root, build_root):
+def source_files(root, excluded_roots):
     for directory, dirs, files in os.walk(root):
         folder = Path(directory)
-        dirs[:] = [name for name in dirs if not name.startswith(".") and folder / name != build_root]
+        dirs[:] = [name for name in dirs if not name.startswith(".") and folder / name not in excluded_roots]
         yield from (folder / name for name in files if not name.startswith(".") and not (folder / name).is_symlink())
-def select(args, build_root):
+def select(args, excluded_roots):
     source = (args.source or args.case_json.parent).resolve()
     if not source.exists():
         raise ValueError("The source does not exist.")
     root = source if source.is_dir() else source.parent
     if args.main_tex or source.is_file():
         main = (root / args.main_tex).resolve() if args.main_tex else source
-        if not main.is_relative_to(root) or not main.is_file() or main.suffix.lower() != ".tex":
+        if not main.is_relative_to(root) or protected_result(main) or not main.is_file() or main.suffix.lower() != ".tex":
             raise ValueError("Select an existing .tex entry within the source root.")
         return root, main, source.is_dir()
-    candidates = sorted(p for p in source_files(root, build_root) if p.suffix.lower() == ".tex")
+    candidates = sorted(p for p in source_files(root, excluded_roots) if p.suffix.lower() == ".tex" and not protected_result(p))
     texts = {p: strip_tex(p.read_text(encoding="utf-8-sig")) for p in candidates}
     mains = [p for p, text in texts.items() if re.search(r"\\documentclass\b", text)]
     children = {input_path(root, p.parent, m[1] or m[2]) for p, text in texts.items() for m in INCLUDE.finditer(text)}
@@ -212,12 +308,12 @@ def wrap(args, project, main, text, name, standalone):
     with NamedTemporaryFile(mode="w", encoding="utf-8", prefix="w13-host-", suffix=".tex", dir=project, delete=False) as stream:
         stream.write(preamble + "\n\\begin{document}\n" + fragment + "\n\\end{document}\n")
         return Path(stream.name), mode
-def build(args, cwd, entry, text, manifest, run_dir, tools):
-    engine = args.engine
+def build(args, cwd, entry, text, manifest, run_dir, tools, target_engine):
+    engine = target_engine
     if not engine:
         magic = re.search(r"(?im)^\s*%\s*!TEX\s+program\s*=\s*(pdflatex|xelatex|lualatex|tectonic)\b", entry.read_text(encoding="utf-8-sig"))
         unicode = bool(re.search(r"\b(?:fontspec|xeCJK|ctex\w*|unicode-math)\b|\\setmainfont\b|[\u3400-\u9fff]", text))
-        order = ("xelatex", "tectonic", "lualatex") if unicode else ENGINES
+        order = ("xelatex", "tectonic", "lualatex") if "xeCJK" in text else ("xelatex", "lualatex", "tectonic") if unicode else ENGINES
         engine = magic[1].lower() if magic else next((e for e in order if tools[e]), order[0])
     biblatex = re.search(r"\\(?:usepackage|RequirePackage)\s*(?:\[([^\]]*)\]\s*)?\{[^{}]*\bbiblatex\b", text)
     backend = args.backend or ("bibtex" if re.search(r"\\bibliography\b", text) else "none")
@@ -225,14 +321,18 @@ def build(args, cwd, entry, text, manifest, run_dir, tools):
         backend = "bibtex" if re.search(r"\bbackend\s*=\s*bibtex\b", biblatex[1] or "") else "biber"
     manifest.update(engine=engine, backend=backend)
     if not tools[engine]:
+        manifest["diagnostics"].append({"code": "TOOL_UNAVAILABLE", "tool": engine, "message": f"{engine} is not on PATH."})
         return "tool_unavailable", None
     if backend == "biber" and engine == "tectonic":
+        manifest["diagnostics"].append({"code": "BACKEND_UNAVAILABLE", "tool": backend, "message": "This build mode cannot run Biber with Tectonic."})
         return "backend_unavailable", None
-    env = dict(os.environ, LC_ALL="C", openout_any="p", TECTONIC_UNTRUSTED_MODE="1", TMPDIR=str(run_dir))
+    env = dict(os.environ, LC_ALL="C", openout_any="p", openin_any="p", TECTONIC_UNTRUSTED_MODE="1", TMPDIR=str(run_dir))
     for key in ("TEXINPUTS", "BIBINPUTS", "BSTINPUTS"):
         env[key] = os.pathsep.join((str(cwd), str(entry.parent), str(run_dir / "project"), ""))
     argv = [engine, "--untrusted", "--only-cached", "--print", "--keep-logs", "--keep-intermediates", "--outdir", "."] if engine == "tectonic" else [
         engine, "-interaction=nonstopmode", "-file-line-error", "-no-shell-escape", "-recorder"]
+    if engine == "tectonic":
+        argv += ["--hide", str(OUTPUT_ROOT / "result.json")]
     if engine == "tectonic" and args.tectonic_bundle:
         argv += ["--bundle", str(args.tectonic_bundle.resolve(strict=True))]
     argv.append("./" + os.path.relpath(entry, cwd))
@@ -251,6 +351,7 @@ def build(args, cwd, entry, text, manifest, run_dir, tools):
             events.extend(diagnose(data, manifest["compile_entry"], log))
         return code, events
     previous = signature = seen_bib = None
+    missing_backend = False
     stable, code, since_backend = False, 0, 0
     for _ in range(1 if engine == "tectonic" else args.max_passes):
         code, final = execute(argv, (".log", ".blg") if engine == "tectonic" else (".log",))
@@ -267,7 +368,7 @@ def build(args, cwd, entry, text, manifest, run_dir, tools):
             row.startswith(b"\\bibdata{") for row in bib) else None
         if control is not None and control != seen_bib:
             if not tools.get(backend):
-                code = 127
+                missing_backend = True
                 break
             code, events = execute([backend, entry.stem], (".blg",))
             issues.extend(events)
@@ -284,23 +385,28 @@ def build(args, cwd, entry, text, manifest, run_dir, tools):
         final = [i for i in final if i["category"] not in UNSTABLE or i["log"].endswith("-log")
                  or "still seems to need another pass" in i["message"]]
     manifest["diagnostics"] = aggregate(issues + [i for i in final if i["category"] in UNSTABLE])
+    if missing_backend:
+        manifest["diagnostics"].append({"code": "TOOL_UNAVAILABLE", "tool": backend, "message": f"{backend} is not on PATH."})
+        return "backend_unavailable", None
     manifest["auxiliary_sha256"] = signature
     pdf = cwd / (entry.stem + ".pdf")
     pdf = pdf if pdf.is_file() else None
     if code or any(i["category"] == "tex_error" or i["category"] in dict(RULES[:8]) for i in final):
-        return {124: "timeout", 127: "backend_unavailable"}.get(code, "build_failed"), pdf
+        return ("timeout" if code == 124 else "build_failed"), pdf
     if not pdf:
         return "no_pdf", None
     if any(i["category"] in {"undefined_citation", "undefined_reference"} for i in final):
         return "unresolved", pdf
     return ("compiled" if stable and not any(i["category"] == "rerun_needed" for i in final) else "not_converged"), pdf
 def pdf_qa(pdf, run_dir, args, tools):
-    qa = {"checks": {}, "previews": [], "outside_page_bounds": [], "garbled_text_count": None}
+    qa = {"checks": {}, "previews": [], "rendered_pages": [], "outside_page_bounds": [],
+          "garbled_text_count": None, "unembedded_fonts": []}
+    env = dict(os.environ, LC_ALL="C")
     def check(name, flags):
         if not tools[name]:
             qa["checks"][name] = "tool_unavailable"
             return None
-        code, output = run([name, *flags], run_dir, min(args.timeout, 30))
+        code, output = run([name, *flags], run_dir, min(args.timeout, 30), env)
         qa["checks"][name] = "ok" if code == 0 else "failed"
         (run_dir / (name + ".log")).write_text(output, encoding="utf-8")
         return output if code == 0 else None
@@ -309,6 +415,12 @@ def pdf_qa(pdf, run_dir, args, tools):
     qa["page_count"] = int(count[1]) if count else None
     if info is not None and not count:
         qa["checks"]["pdfinfo"] = "parse_failed"
+    fonts = check("pdffonts", [str(pdf)])
+    if fonts is not None:
+        for line in fonts.splitlines()[2:]:
+            fields = line.rsplit(maxsplit=5)
+            if len(fields) == 6 and fields[1] == "no":
+                qa["unembedded_fonts"].append(fields[0].split()[0])
     text_file, xml = run_dir / "pdf-text.txt", run_dir / "layout.xml"
     if check("pdftotext", ["-layout", "-enc", "UTF-8", str(pdf), str(text_file)]) is not None:
         text = text_file.read_text(encoding="utf-8", errors="replace")
@@ -334,55 +446,77 @@ def pdf_qa(pdf, run_dir, args, tools):
             args.preview_dir.mkdir(parents=True, exist_ok=True)
             preview = Path(mkdtemp(prefix="latex-", dir=args.preview_dir))
         check("pdftoppm", ["-l", str(args.render_pages), "-r", "144", "-png", str(pdf), str(preview / "page")])
-        qa["previews"] = [str(p.relative_to(args.work_dir) if p.is_relative_to(args.work_dir) else p) for p in sorted(preview.glob("page-*.png"))]
+        images = [(int(match[1]), p) for p in preview.glob("page-*.png") if (match := re.fullmatch(r"page-(\d+)\.png", p.name))]
+        for page, path in sorted(images):
+            loc = str(path.relative_to(args.work_dir) if path.is_relative_to(args.work_dir) else path)
+            qa["previews"].append(loc)
+            qa["rendered_pages"].append({"page": page, "path": loc})
         if not qa["previews"] and qa["checks"]["pdftoppm"] == "ok":
             qa["checks"]["pdftoppm"] = "no_images"
-    qa["status"] = ("findings" if qa["garbled_text_count"] or qa["outside_page_bounds"] else
+        elif count and len(images) != min(int(count[1]), args.render_pages) and qa["checks"]["pdftoppm"] == "ok":
+            qa["checks"]["pdftoppm"] = "incomplete_coverage"
+    qa["status"] = ("findings" if qa["garbled_text_count"] or qa["outside_page_bounds"] or qa["unembedded_fonts"] else
                     "incomplete" if any(v != "ok" for v in qa["checks"].values()) else "passed")
     return qa
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for key, default in (("source", None), ("main-tex", None), ("work-dir", "/app/work"), ("case-json", "/input/case.json"),
-                         ("task-md", "/input/task.md"), ("host-preamble", None), ("tectonic-bundle", None), ("preview-dir", None)):
+    for key, default in (("source", None), ("main-tex", None), ("work-dir", WORK_ROOT),
+                         ("case-json", INPUT_ROOT / "case.json"), ("task-md", INPUT_ROOT / "task.md"),
+                         ("host-preamble", None), ("tectonic-bundle", None), ("preview-dir", None)):
         parser.add_argument("--" + key, type=Path, default=default)
     parser.add_argument("--engine", choices=ENGINES)
     parser.add_argument("--backend", choices=("bibtex", "biber", "none"))
     parser.add_argument("--fragment-mode", choices=("auto", "body", "math", "align"), default="auto")
     parser.add_argument("--timeout", type=int, default=150)
     parser.add_argument("--max-passes", type=int, choices=range(3, 11), default=6)
-    parser.add_argument("--render-pages", type=int, nargs="?", const=5, default=0)
+    parser.add_argument("--render-pages", type=int, nargs="?", const=5, default=5)
     args = parser.parse_args()
+    if protected_write(args.work_dir) or args.preview_dir and protected_write(args.preview_dir):
+        parser.error("Workspace and preview directories must be outside /input and /app/output.")
     work = args.work_dir = args.work_dir.resolve()
+    if any(protected_result(work / name) for name in ("contract_summary.json", "build_manifest.json", "pdf_qa.json", "latex_diagnostics.md")):
+        parser.error("A report path aliases the Harbor result file.")
     if args.preview_dir:
         args.preview_dir = args.preview_dir.resolve()
     build_root = (work / "build_tmp").resolve()
-    write_roots = [p for p in (work, build_root, args.preview_dir) if p]
-    protected = Path("/app/output/result.json").resolve()
-    unsafe_root = any(p.is_relative_to(protected) or "result.json" in p.parts for p in write_roots)
-    if build_root != work / "build_tmp" or unsafe_root or args.timeout < 1 or args.render_pages < 0:
+    if build_root != work / "build_tmp" or protected_write(build_root) or args.timeout < 1 or args.render_pages < 0:
         parser.error("Invalid limits or workspace/preview directory.")
-    m = {"status": "input_or_io_error", "diagnostics": [], "commands": []}
+    if any(protected_result(p) for p in (args.case_json, args.task_md, args.source, args.host_preamble, args.tectonic_bundle) if p):
+        parser.error("The Harbor result file cannot be used as build input.")
+    m = {"status": "input_or_io_error", "diagnostics": [], "commands": [],
+         "pdf_qa": {"status": "not_run", "page_count": None, "checks": {}, "previews": [], "rendered_pages": []}}
+    summary = contract_summary({}, args)
     try:
         m["inputs"] = {p.name: fingerprint(p) for p in (args.case_json, args.task_md, args.host_preamble) if p and p.is_file()}
-        if args.case_json.is_file():
-            m["case_id"] = read_json(args.case_json).get("case_id")
+        case = read_json(args.case_json) if args.case_json.is_file() else {}
+        if not isinstance(case, dict):
+            raise ValueError("The case must be a JSON object.")
+        summary = contract_summary(case, args)
+        summary["status"] = "parsed" if "output_contract" in case else "contract_unavailable"
+        m["case_id"] = summary["case_id"]
         tools = m["tools"] = {name: bool(shutil.which(name)) for name in TOOLS}
-        root, main_tex, whole_tree = select(args, build_root)
+        excluded_roots = {build_root, OUTPUT_ROOT.resolve()}
+        if args.preview_dir:
+            excluded_roots.add(args.preview_dir)
+        root, main_tex, whole_tree = select(args, excluded_roots)
         rel = main_tex.relative_to(root)
         standalone = bool(re.search(r"\\documentclass\b", strip_tex(main_tex.read_text(encoding="utf-8-sig"))))
         host_dep = None
         if not standalone:
             host_dep = args.host_preamble.resolve() if args.host_preamble else input_path(root, main_tex.parent, "article.cls")
+        if host_dep and protected_result(host_dep):
+            host_dep = None
         texts, m["dependencies"], seen = inspect(root, main_tex, host_dep)
+        m["static_diagnostics"] = static_diagnostics(texts, root)
         build_root.mkdir(parents=True, exist_ok=True)
         run_dir = Path(mkdtemp(prefix="run-", dir=build_root))
         project = run_dir / "project"
-        copyable = source_files(root, build_root) if whole_tree else (p for p in seen if p.is_relative_to(root))
+        copyable = source_files(root, excluded_roots) if whole_tree else (p for p in seen if p.is_relative_to(root))
         m["source_files"] = []
         excluded = {rel.with_suffix(".pdf"), Path(main_tex.stem + ".pdf")}
         for path in sorted(copyable):
             relative = path.relative_to(root)
-            if (path.name == "result.json" or relative in excluded or any(path.name.endswith(ext) for ext in GENERATED)
+            if (path.name == "result.json" or protected_result(path) or relative in excluded or any(path.name.endswith(ext) for ext in GENERATED)
                     or not path.is_file() or path.is_symlink()):
                 continue
             destination = project / relative
@@ -398,21 +532,36 @@ def main():
                               for name in TOOLS if tools[name] and name not in {"latexmk", "kpsewhich", "fc-list"}}
         if mode:
             text += "\n" + entry.read_text(encoding="utf-8")
-        m["status"], pdf = build(args, project, entry, text, m, run_dir, tools)
+        pdf = None
+        blocked = list(protected_tex_io(project))
+        if blocked:
+            m.update(status="protected_tex_io", diagnostics=blocked)
+        else:
+            m["status"], pdf = build(args, project, entry, text, m, run_dir, tools, summary["target_engine"])
         if pdf:
             m["pdf"] = {"path": os.path.relpath(pdf, work), **fingerprint(pdf)}
             m["pdf_qa"] = pdf_qa(pdf, run_dir, args, tools)
-    except (OSError, ValueError, AttributeError, RecursionError) as exc:
+            m["pdf_qa"]["log_findings"] = [item for item in m["diagnostics"]
+                                           if item.get("category") in {"missing_font", "font_warning", "overfull_hbox", "overfull_vbox"}]
+            if m["pdf_qa"]["log_findings"] and m["pdf_qa"]["status"] == "passed":
+                m["pdf_qa"]["status"] = "findings"
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         m.update(status="input_or_io_error", error=str(exc))
+        if "status" not in summary:
+            summary.update(status="case_error", error=str(exc))
+    write_json(work / "contract_summary.json", summary)
     write_json(work / "build_manifest.json", m)
+    write_json(work / "pdf_qa.json", m["pdf_qa"])
     rows = ["# LaTeX diagnostics", "", f"Build status **{m['status']}**"]
     rows.extend([f"Error {m['error']}"] if "error" in m else [])
     for item in m["diagnostics"]:
+        if "code" in item:
+            rows.append(f"- **{item['code']}** {item['message']}")
+            continue
         loc = item["file"] + (":" + str(item["line"]) if item["line"] else "")
         rows += [f"- **{item['category']}** {loc} ({item['location']}) — {item['message']}",
                  f"  {item['suggestion']} Evidence in {item['log']}:{item['log_line']}."]
-    if "pdf_qa" in m:
-        rows.append(f"\nPoppler QA **{m['pdf_qa']['status']}**. See the manifest for page and text evidence.")
+    rows.append(f"\nPoppler QA **{m['pdf_qa']['status']}**. See pdf_qa.json for page and text evidence.")
     write_text(work / "latex_diagnostics.md", "\n".join(rows) + "\n")
     print(m["status"])
     return int(m["status"] != "compiled")

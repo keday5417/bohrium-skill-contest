@@ -34,10 +34,11 @@ A & 1\\
   "case_id": "illustrative-latex",
   "output_contract": {
     "type": "object",
-    "required": ["title", "format", "artifacts"],
+    "required": ["title", "format", "compilation_summary", "artifacts"],
     "properties": {
       "title": {"type": "string"},
       "format": {"const": "latex"},
+      "compilation_summary": {"type": "object"},
       "artifacts": {
         "type": "array",
         "minItems": 1,
@@ -48,8 +49,7 @@ A & 1\\
           "properties": {"path": {"type": "string"}}
         }
       }
-    },
-    "additionalProperties": false
+    }
   }
 }
 ~~~
@@ -66,39 +66,18 @@ for the alignment and the three-line table. Review the PDF if available.
 ~~~sh
 export PYTHONDONTWRITEBYTECODE=1
 python3 scripts/latex_toolkit_pro.py --source demo/source --case-json demo/case.json \
-  --task-md demo/task.md --work-dir demo/work --render-pages 1
+  --task-md demo/task.md --work-dir demo/work
 mkdir -p demo/output
 cp demo/source/paper.tex demo/output/paper.tex
 ~~~
 
-从 demo/work/build_manifest.json 中读取 build_dir 和 pdf.path。复核实际构建状态及 PDF QA，打开生成的 PNG 看对齐、横线和列宽。记录 demo/source/paper.tex 的实际指纹。用以下命令取得示例文件的十六进制 SHA-256，实跑时用该值填入来源字段。
-
-~~~sh
-python3 -c 'import hashlib,pathlib; p=pathlib.Path("demo/source/paper.tex"); b=p.read_bytes(); print(len(b), hashlib.sha256(b).hexdigest())'
-~~~
-
-以下是 **示意结果结构**，其中来源字节数和哈希应取自本次实际文件。经实际核实后，Agent 保存到 demo/output/result.json。
-
-~~~json
-{
-  "case_id": "illustrative-latex",
-  "status": "success",
-  "title": "Illustrative alignment",
-  "format": "latex",
-  "artifacts": [{"path": "paper.tex"}],
-  "sources": [{"source_id": "draft", "bytes": 322, "sha256": "057a37962e6fbb42318dfd1f7e644eed3707cd6b1b781e1fa96d7a31a041e9d4", "location": "source/paper.tex:4-15"}],
-  "uncertainty": [],
-  "change_records": [
-    {"target": "paper.tex:5-15", "source_id": "draft", "action": "Retained aligned equation and table."}
-  ]
-}
-~~~
+在 demo/work/contract_summary.json 核对声明字段。从 build_manifest.json 读取 build_dir 和 pdf.path，查看 pdf_qa.json，并打开实际 PNG。按 [Skill 内联示意结果](../SKILL.md#结果-json-示例) 创建 demo/output/result.json，再依据实测填写构建状态、引擎和来源位置。若将 PDF 纳入交付，先复制此次真实 PDF，再在 artifacts 添加对应路径。
 
 ~~~sh
 python3 scripts/verify_latex_pro.py --case-json demo/case.json --output-dir demo/output --work-dir demo/work
 ~~~
 
-硬门禁通过时，示意报告为 {"errors":[],"warnings":[],"passed":true}。真实报告来自 demo/work/verify_report.json。实例引用键、页数和字形应按实际日志及 PDF 判断。
+硬门禁通过时，示意报告为 {"errors":[],"warnings":[],"passed":true,"status":"success"}。真实报告来自 demo/work/verify_report.json。实例引用键、页数和字形应按实际日志及 PDF 判断。
 
 ## 单独检查片段
 

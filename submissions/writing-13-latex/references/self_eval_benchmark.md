@@ -55,10 +55,11 @@ paper.tex:10: LaTeX Warning: Label(s) may have changed. Rerun to get cross-refer
 | 包含 title、format、正确 case_id、完整信封、声明产物存在 | 退出 0 |
 | 交付稿中使用 resizebox 的 textwidth、未知 cite 键、未知 ref 键 | 对应 warnings，退出 0 |
 | schema 的 integer 和 const: 1 对照布尔 true | 类型及 const 失败，退出 1 |
-| 结果有重复键、非有限数字、缺 case_id、嵌套多余键或 minItems 不满足 | 各用例退出 1 |
+| 结果有重复键、非有限数字、缺 case_id、顶层必填或顶层字段 minItems 不满足 | 各用例退出 1 |
+| 自定义顶层字段、嵌套契约扩展、宽表溢出与字体告警 | 顶层扩展允许，嵌套契约与排版告警进入 warnings，退出 0 |
 | 路径在交付目录外，或声明文件不存在 | 退出 1 |
 | 交付文本出现替换字符、私用区或 (cid: 42) | 退出 1 |
-| Markdown 围栏未闭合，或 Tex 的 align 由 equation 关掉 | 退出 1 |
+| Markdown 围栏未闭合，TeX 的 align 由 equation 关掉或花括号失配 | 退出 1 |
 | 注释、行内 verb 和 verbatim 中含字面量 begin/end | 可通过硬门禁 |
 | 无预览、无可编辑 .tex 或编译失败仍报 success | 对应 warnings，待人工处理 |
 

@@ -1,4 +1,4 @@
-# LaTeX 写作与编译 v3.0
+# LaTeX 写作与编译 v4
 
 面向期刊或学位模板迁移、公式与表格精修，以及可复现编译。Skill 指挥编辑与核对，构建器提供可追溯的运行证据，验证器检测保存后的结果契约与明显交付缺陷。参见 [Skill 入口](SKILL.md)、[排版与日志参考](references/latex_rubric_and_patterns.md)、[复用自测协议](references/self_eval_benchmark.md) 和 [最小示例](examples/minimal_example.md)。
 
@@ -6,7 +6,7 @@
 
 1. Agent 查看实际任务、材料、适用模板和 output_contract，保存阶段性结构化结果。Harbor 从 /skills/weekly-skill 加载 Skill，输入位于 /input，工作与交付目录分别为 /app/work 和 /app/output。
 2. 构建器识别入口并进行快照编译。工程目录按原结构复制，直传 .tex 则递归带入静态识别的依赖。只有局部内容时生成宿主，保留可编辑片段及其原相对位置。
-3. 基线与改稿分别编译。每次构建有独立 build_tmp/run-*，命令、原生日志、PDF、提取文本、布局 XML 和预览可对应复核。顶层 build_manifest.json 与 latex_diagnostics.md 展示最近一次执行。
+3. 基线与改稿分别编译。每次构建有独立 build_tmp/run-*，命令、原生日志、PDF、提取文本、布局 XML 和预览可对应复核。顶层 contract_summary.json、build_manifest.json、pdf_qa.json 和 latex_diagnostics.md 对应最近一次执行。一次调用默认生成这些报告，得到 PDF 时渲染前五个物理页。
 4. Agent 按案例约定交付可编辑稿件及配套文件，核对出处、语义和编译证据。结果保存后运行验证器。若改动结果，按同样规则重验。
 
 增益可从三个行为测量。一次调用选择工程或片段路径，减少手工拼接目录。日志聚合以类别、位置与证据排序，使多个独立根因能在一轮里得到定位。原生编译日志、辅助文件收敛与 PDF QA 统一归档，使「语法通过」「可编辑」和「提交契约通过」分别可复核。与基础 Agent 的质量与效率差异需在同输入、同预算与同环境下实测。
@@ -27,12 +27,13 @@
 | pdfinfo | 总页数 | QA 标记缺工具 |
 | pdftotext | UTF-8 提取与乱码检查 | QA 标记缺工具 |
 | pdftohtml | 1 倍缩放的 XML 文本边框 | QA 标记缺工具 |
-| pdftoppm | 按需渲染 PNG | 请求预览时记缺工具或渲染失败 |
+| pdffonts | PDF 字体嵌入情况 | QA 标记缺工具 |
+| pdftoppm | 渲染 PNG | QA 记录缺工具或渲染失败 |
 
 ## CLI
 
 ~~~sh
-python3 scripts/latex_toolkit_pro.py --source /app/work/draft --main-tex paper.tex --render-pages 4
+python3 scripts/latex_toolkit_pro.py --source /app/work/draft --main-tex paper.tex
 python3 scripts/latex_toolkit_pro.py --source /app/work/derivation.tex --fragment-mode math
 python3 scripts/verify_latex_pro.py --case-json /input/case.json --output-dir /app/output --work-dir /app/work
 ~~~
@@ -41,20 +42,20 @@ python3 scripts/verify_latex_pro.py --case-json /input/case.json --output-dir /a
 | --- | --- |
 | --source | 工程目录或 .tex。省略时扫描 --case-json 所在目录 |
 | --main-tex | 目录输入中的入口路径。入口并列时按实际任务显式指定 |
-| --work-dir | 工作根，默认 /app/work。独立测试可指向临时目录 |
-| --case-json、--task-md | 原始契约和任务文本。构建器记录指纹并解析 case_id，可在独立模式省略实际文件 |
-| --engine | 明确指定 pdflatex、xelatex、lualatex 或 tectonic。其后才考虑 TeX program 声明与源码线索 |
+| --work-dir | 工作根，默认 /app/work。支持任意可写工作路径，/input 与 /app/output 及其子目录禁止作为写入目的地 |
+| --case-json、--task-md | 原始契约和任务文本。构建器保存两份输入指纹及 case_id，抽取契约顶层必填键、引擎和产物路径声明。独立模式可省略文件 |
+| --engine | 明确指定 pdflatex、xelatex、lualatex 或 tectonic。然后依次考虑案例中唯一的明确引擎、TeX program 声明与源码线索 |
 | --backend | 明确指定 bibtex、biber 或 none。省略则从导言区线索选择，原生路径依据控制文件触发 |
 | --fragment-mode | auto、body、math 或 align。math 加显示数学外壳，align 加 align* 外壳，body 直接读入正文 |
 | --host-preamble | 片段使用的真实导言。建议放入源目录并随依赖一起构建 |
 | --tectonic-bundle | 本机离线 bundle 的路径 |
 | --max-passes、--timeout | 原生 TeX 轮数上限 3–10，默认 6。TeX 与后端共享时限，默认 150 秒 |
-| --render-pages [N]、--preview-dir | 可选渲染前 N 页。省略 N 时为 5。默认预览在本次构建目录，也可指定独立预览目录 |
+| --render-pages [N]、--preview-dir | 默认渲染前 5 页，指定 0 跳过。PNG 位于本轮构建目录或指定的非保护预览目录 |
 | --output-dir、--tex-dir | 验证器的交付根与源码扫描范围。默认从 /app/output 查找，扫描根须在交付目录内 |
 
-构建达到 compiled 时退出 0。输入错误、超时、引擎或后端不可用、编译失败、PDF 缺失、未解析引用或未收敛时退出非零并保留实际状态。pdf_qa.status 独立给出 passed、findings 或 incomplete。构建未收敛且留有可读 PDF 时也输出 QA。未请求预览时不会运行 pdftoppm。
+构建达到 compiled 时退出 0。失败时保留实际状态，缺引擎时 diagnostics 含 TOOL_UNAVAILABLE，复用 static_diagnostics 定位字面环境与括号问题、包宏和字体线索。pdf_qa.status 给出 passed、findings、incomplete 或 not_run，已生成 PDF 时报告物理页码、边界、文字、字体、日志发现与预览。Agent 核对证据后发布交付物并保存 result.json。
 
-验证器读取 case.json 和保存后的 result.json。字段列表、字段映射和 schema 声明均可表达输出契约，支持严格类型、required、嵌套 items/properties、界限、const、enum 及 additionalProperties。Harbor 信封字段在顶层保留，嵌套对象按各自契约检查。schema 的 title/format 元数据可与明确声明的同名字段并存。未支持的复杂 schema 语义应按案例单独验证。门禁发现硬错误时退出 1。有 warnings 的退出 0 仅代表机械硬门禁通过。报告在 work-dir/verify_report.json。
+验证器只读 case.json、result.json 和声明产物，报告写入 work-dir/verify_report.json。结构、编码、契约顶层、文件缺失和明显的环境或花括号失配会退出 1。公式、引用、溢出、缩放、构建证据和嵌套 schema 建议进入 warnings[]，软告警退出 0。允许自定义字段。机械门禁通过时报告 status="success"，结果本身的状态由 Agent 依据实际产物填写。
 
 ## 证据范围和维护
 
@@ -62,5 +63,5 @@ python3 scripts/verify_latex_pro.py --case-json /input/case.json --output-dir /a
 - 片段宿主验证可排版性。需要模板特有页宽、引用和字形时，在真实宿主重新构建。含复杂宏、代码清单或条件分支的环境检查依赖最终日志和人工审阅。
 - 页面越界按 Poppler 可见的文本盒和页边界计算，有 1 pt 舍入容差。栏边、非文本图形、整块不可见内容和语义正确性由日志与预览补充检查。
 - 源码指纹覆盖复制项。发行版、包和字体可在原生日志、.fls 或模板声明中补录。保持相同环境与输入可复现编辑材料，PDF 字节可能随时间戳或工具版本变化。
-- 生成命令关闭 TeX shell escape，Tectonic 使用 untrusted 且仅缓存。编译隔离用于管理工作文件，执行环境的外层沙箱仍负责限制主动行为。
+- 构建命令禁用 TeX shell escape，Tectonic 使用 untrusted 和离线缓存。构建前检查源码中指向保护路径的字面 TeX 文件操作。动态宏展开及主动脚本的文件访问依赖执行环境的外层沙箱。
 - 新增诊断规则应带正反例，保留日志上下文与行号。升级后复跑最小示例、自测协议以及实际 TeX、Poppler 和 Python 3.9 组合。

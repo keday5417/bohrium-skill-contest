@@ -23,7 +23,7 @@ UNSUPPORTED = set("$ref $defs definitions oneOf anyOf not if then else dependent
                   "patternProperties unevaluatedProperties prefixItems minProperties maxProperties exclusiveMinimum "
                   "exclusiveMaximum multipleOf propertyNames".split())
 INCLUDE = re.compile(r"\\(?:input|include)\s*(?:\{([^{}#\\]+)\}|[ \t]+([^\s{}%#\\]+))")
-TEX_TOKENS = re.compile(r"\\(begin|end)\s*\{([^{}]+)\}|" + INCLUDE.pattern)
+TEX_TOKENS = re.compile(r"\\(begin|end)\s*\{([\w*@.-]+)\}|" + INCLUDE.pattern + r"|([{}])")
 LITERAL = re.compile(
     r"\\begin\s*\{(?P<env>verbatim\*?|Verbatim|BVerbatim|LVerbatim|lstlisting|minted|comment)\}.*?"
     r"^[ \t]*\\end\s*\{(?P=env)\}|\\verb\*?(?P<d>[^\w\s])[^\r\n]*?(?P=d)|\\[^\w\n]|%[^\n]*", re.S | re.M)
@@ -35,7 +35,7 @@ GARBLED = re.compile(r"\ufffd|[\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U00
 FENCE = re.compile(r"^ {0,3}(?:> ?)*(\x60{3,}|~{3,})(.*)$")
 TEXT_SUFFIXES = {".tex", ".bib", ".cls", ".sty", ".bst", ".bbx", ".cbx", ".lbx", ".md", ".txt"}
 ARTIFACT_SUFFIXES = TEXT_SUFFIXES | {".pdf", ".png", ".svg", ".eps", ".jpg", ".jpeg", ".csv", ".json", ".zip", ".bbl"}
-ARTIFACTS = {"artifact", "artifacts", "deliverables", "files", "outputs", "manuscript", "project", "main_tex",
+ARTIFACTS = {"artifact", "artifacts", "artifact_paths", "deliverables", "files", "outputs", "manuscript", "project", "main_tex",
              "tex", "latex", "latex_source", "editable_sources", "editable_artifacts", "preview", "previews"}
 
 def read_json(path):
@@ -103,13 +103,46 @@ def field_rules(spec):
             else:
                 raise ValueError("A declared field must be a name or object.")
         return
+    if not isinstance(spec, dict):
+        raise ValueError("Field declarations must be a list or object.")
     for key, rule in spec.items():
         required = True
         if isinstance(rule, dict) and type(rule.get("required")) is bool:
             required = rule["required"]
             rule = {k: v for k, v in rule.items() if k != "required"}
         yield key, rule, required
-def validate(value, spec, error, loc="$", bare=False):
+
+def contract_fields(spec, bare):
+    props, required = spec.get("properties", {}), spec.get("required", [])
+    if not isinstance(props, dict) or not isinstance(required, list) or any(type(k) is not str for k in required):
+        raise ValueError("Invalid properties or required declaration.")
+    fields = [(k, props.get(k, True), k in required) for k in dict.fromkeys([*props, *required])]
+    for wrapper in WRAPPERS:
+        if wrapper in spec:
+            fields.extend(field_rules(spec[wrapper]))
+    if bare:
+        # A flat contract can require fields literally named title or format.
+        known = RULES | set(WRAPPERS) | set(SCHEMAS)
+        flat = {k: v for k, v in spec.items() if k not in known and not k.startswith("$")
+                and (not (spec.keys() & known) or k not in META or isinstance(v, dict)
+                     or isinstance(v, str) and v in TYPES)}
+        fields.extend(field_rules(flat))
+    return fields
+
+def contract_branches(spec):
+    return [*(spec[k] for k in SCHEMAS if k in spec), *spec.get("allOf", [])]
+
+def required_keys(spec, bare=True):
+    if isinstance(spec, list):
+        spec = {"fields": spec}
+    if not isinstance(spec, dict):
+        return set()
+    keys = {key for key, _, needed in contract_fields(spec, bare) if needed}
+    for branch in contract_branches(spec):
+        keys.update(required_keys(branch, bare=False))
+    return keys
+
+def validate(value, spec, error, loc="$", bare=False, warn=None):
     if isinstance(spec, list):
         spec = {"fields": spec}
     elif isinstance(spec, str) and spec in TYPES:
@@ -123,7 +156,7 @@ def validate(value, spec, error, loc="$", bare=False):
     unsupported = spec.keys() & UNSUPPORTED
     known = RULES | set(WRAPPERS) | set(SCHEMAS)
     if unsupported or not bare and spec.keys() - known - META:
-        raise ValueError(f"Unsupported schema keys at {loc}: {sorted(unsupported or spec.keys() - known - META)}")
+        (warn or error)("unsupported_schema", loc, f"Check these schema keys manually: {sorted(unsupported or spec.keys() - known - META)}")
     if "type" in spec:
         kinds = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
         if not kinds or any(not isinstance(k, str) or k not in TYPES for k in kinds):
@@ -149,42 +182,31 @@ def validate(value, spec, error, loc="$", bare=False):
     if isinstance(value, list):
         for i, item in enumerate(value):
             item_loc = f"{loc}[{i}]"
-            validate(item, spec.get("items", True), error, item_loc)
+            validate(item, spec.get("items", True), warn or error, item_loc, warn=warn)
             if spec.get("uniqueItems") and any(equal(item, other) for other in value[:i]):
-                error("uniqueItems", item_loc, "Repeated array item.")
+                (warn or error)("uniqueItems", item_loc, "Repeated array item.")
     if isinstance(value, dict):
-        props, required = spec.get("properties", {}), spec.get("required", [])
-        if not isinstance(props, dict) or not isinstance(required, list) or any(type(k) is not str for k in required):
-            raise ValueError(f"Invalid properties or required at {loc}.")
-        fields = [(k, props.get(k, True), k in required) for k in dict.fromkeys([*props, *required])]
-        for wrapper in WRAPPERS:
-            if wrapper in spec:
-                fields.extend(field_rules(spec[wrapper]))
-        if bare:
-            # A flat contract may itself require fields literally named title or format.
-            flat = {k: v for k, v in spec.items() if k not in known and not k.startswith("$")
-                    and (not (spec.keys() & known) or k not in META or isinstance(v, dict)
-                         or isinstance(v, str) and v in TYPES)}
-            fields.extend(field_rules(flat))
+        fields = contract_fields(spec, bare)
+        field_error = error if loc == "$" else warn or error
         for key, rule, needed in fields:
             if key in value:
-                validate(value[key], rule, error, f"{loc}.{key}")
+                validate(value[key], rule, field_error, f"{loc}.{key}", warn=warn)
             elif needed:
-                error("required", f"{loc}.{key}", "Missing output_contract field.")
-        allowed = {key for key, _, _ in fields} | (ENVELOPE if loc == "$" else set())
-        if "additionalProperties" in spec:
+                field_error("required", f"{loc}.{key}", "Missing output_contract field.")
+        if loc != "$" and "additionalProperties" in spec:
+            allowed = {key for key, _, _ in fields}
             for key in sorted(value.keys() - allowed):
-                validate(value[key], spec["additionalProperties"], error, f"{loc}.{key}")
-    for branch in [*(spec[k] for k in SCHEMAS if k in spec), *spec.get("allOf", [])]:
-        validate(value, branch, error, loc)
+                validate(value[key], spec["additionalProperties"], warn or error, f"{loc}.{key}", warn=warn)
+    for branch in contract_branches(spec):
+        validate(value, branch, error, loc, warn=warn)
 def walk_json(value, loc="$", active=False, explicit=False):
     if isinstance(value, dict):
         for k, v in value.items():
             origin = active is None or k in ENVELOPE or k.startswith(("source_", "input_")) or k in {
                 "url", "uri", "description", "title"}
-            named = k in {"path", "file"} or k.endswith(("_path", "_paths", "_file", "_files", "_tex", "_pdf", "_preview"))
-            yield from walk_json(v, f"{loc}.{k}", None if origin else active or named or k in ARTIFACTS,
-                                 not origin and (named or k == "project"))
+            named = active and (k in {"path", "file"} or k.endswith(("_path", "_paths", "_file", "_files")))
+            yield from walk_json(v, f"{loc}.{k}", None if origin else active or k in ARTIFACTS,
+                                 not origin and (named or k in {"project", "main_tex", "artifact_paths"}))
     elif isinstance(value, list):
         for i, item in enumerate(value):
             yield from walk_json(item, f"{loc}[{i}]", active, explicit)
@@ -209,31 +231,40 @@ def inspect_text(text, loc, error, markdown=False):
     if opened:
         error("markdown_fence", loc, "Unclosed fenced code block.")
 
-def environments(tex, root, error):
+def source_structure(tex, root, error):
     parsed = {p: list(TEX_TOKENS.finditer(s)) for p, s in tex.items()}
     included = {input_path(root, p.parent, m[3] or m[4]) for p, matches in parsed.items()
                 for m in matches if m[3] or m[4]}
     visited = set()
-    def walk(p, stack, trail):
+    def walk(p, stack, braces, trail):
         visited.add(p)
         for match in parsed[p]:
-            kind, env, braced, bare = match.groups()
-            if kind is None:
+            kind, env, braced, bare, brace = match.groups()
+            if braced or bare:
                 target = input_path(root, p.parent, braced or bare)
                 if target in tex and target not in trail:
-                    walk(target, stack, trail | {target})
+                    walk(target, stack, braces, trail | {target})
                 continue
-            loc = f"{p.relative_to(root)}:{tex[p].count(chr(10), 0, match.start()) + 1}"
-            if kind == "begin":
+            loc = f"{p.relative_to(root) if p.is_relative_to(root) else p.name}:{tex[p].count(chr(10), 0, match.start()) + 1}"
+            if brace == "{":
+                braces.append(loc)
+            elif brace == "}":
+                if braces:
+                    braces.pop()
+                else:
+                    error("brace_mismatch", loc, "Unexpected closing brace.")
+            elif kind == "begin":
                 stack.append((env, loc))
             elif not stack or stack.pop()[0] != env:
                 error("environment_mismatch", loc, f"Unexpected end of {env!r}.")
     for p in sorted(set(tex) - included) + sorted(tex):
         if p not in visited:
-            stack = []
-            walk(p, stack, {p})
+            stack, braces = [], []
+            walk(p, stack, braces, {p})
             for env, loc in stack:
                 error("environment_mismatch", loc, f"Unclosed environment {env!r}.")
+            for loc in braces:
+                error("brace_mismatch", loc, "Unclosed opening brace.")
 def delivery(result, out, work, tex_dir, error, warn):
     if not tex_dir.is_relative_to(out):
         raise ValueError("Editable source scan must remain inside the output directory.")
@@ -260,7 +291,7 @@ def delivery(result, out, work, tex_dir, error, warn):
     if not tex:
         warn("missing_editable_tex", "$", "No editable .tex delivery was found.")
     env_root = tex_dir if tex_dir.is_dir() and all(p.is_relative_to(tex_dir) for p in tex) else out
-    environments(tex, env_root, error)
+    source_structure(tex, env_root, error)
     combined = "\n".join(tex.values())
     labels = {m[2].strip() for m in REF.finditer(combined) if m[1] == "label"}
     refs = {k.strip() for m in REF.finditer(combined) if m[1] != "label"
@@ -275,17 +306,25 @@ def delivery(result, out, work, tex_dir, error, warn):
         warn("resizebox_textwidth", "$", "Check actual column widths and effective text size.")
     try:
         manifest = read_json(work / "build_manifest.json")
-        status, qa = manifest.get("status"), manifest.get("pdf_qa")
+        if not isinstance(manifest, dict):
+            manifest = {}
     except (OSError, ValueError, AttributeError):
-        status, qa = None, {}
+        manifest = {}
+    status, qa = manifest.get("status"), manifest.get("pdf_qa")
     if result.get("status") == "success" and status != "compiled":
         warn("build_status_conflict", "$.status", "Success conflicts with missing or nonconverged build evidence.")
     qa = qa if isinstance(qa, dict) else {}
+    previews = qa.get("previews")
+    previews = previews if isinstance(previews, list) else []
     if status == "compiled" and qa.get("status") != "passed":
         warn("build_qa_incomplete", "$.status", "The build PDF has outstanding QA checks or findings.")
     if not (any(p.suffix.lower() == ".png" and p.is_file() for p in artifacts | files)
-            or any((work / p).is_file() for p in qa.get("previews") or [])):
+            or any(isinstance(p, str) and (work / p).is_file() for p in previews)):
         warn("missing_previews", "$", "No PNG preview was found for visual review.")
+    diagnostics = manifest.get("diagnostics")
+    for item in diagnostics if isinstance(diagnostics, list) else []:
+        if isinstance(item, dict) and item.get("category") in {"overfull_hbox", "overfull_vbox", "font_warning"}:
+            warn(item["category"], item.get("file", "$"), item.get("message", "Inspect the native log and preview."))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -308,11 +347,12 @@ def main():
             error("case_id", "$.case_id", "Must match the actual case identifier.")
         if not isinstance(result.get("status"), str) or not result["status"].strip():
             error("status", "$.status", "Expected an explicit status string.")
-        validate(result, case["output_contract"], error, bare=True)
+        validate(result, case["output_contract"], error, bare=True, warn=warn)
         delivery(result, out, work, (args.tex_dir or out).resolve(), error, warn)
     except (OSError, ValueError, TypeError, AttributeError, KeyError, re.error, RecursionError) as exc:
         error("invalid_input", "$", str(exc))
     report["passed"] = not report["errors"]
+    report["status"] = "success" if report["passed"] else "failed"
     write_json(work / "verify_report.json", report)
     print(json.dumps(report, ensure_ascii=False))
     return int(not report["passed"])

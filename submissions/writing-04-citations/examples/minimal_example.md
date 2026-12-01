@@ -1,64 +1,106 @@
-# ILLUSTRATIVE EXAMPLE
+# 最小调用示例
 
-以下为虚构的纯文本示例。请把文件放在独立运行目录。
+**ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER**
+
+这个教学样例只演示 CLI 路径、编号和结果格式。短稿、库及证据文字均为虚构。
+
+## 输入目录 `demo/in/`
+
+`case.json`
+
+```json
+{
+  "case_id": "illustrative-example",
+  "inputs": {"manuscript": "draft.md", "bibliography": ["refs.bib"]},
+  "citation_style": "IEEE",
+  "output_contract": {
+    "required": ["revised_manuscript", "references_formatted"],
+    "properties": {
+      "revised_manuscript": {"type": "string"},
+      "references_formatted": {"type": "string"}
+    }
+  }
+}
+```
+
+`task.md`
+
+```markdown
+Add an IEEE citation for the example instruction using evidence.md. Keep the manuscript editable.
+```
 
 `draft.md`
 
 ```markdown
-# 图书目录试验
-
-馆藏甲的索引设计使用示例指南 [@guide]。架号编排依据示例报告 [1]。
-
-## 参考文献
-
-[1] @shelves
+Write down the reviewer decision for each page.
 ```
 
-`library.bib`
+`refs.bib`
 
 ```bibtex
-@article{shelves,
-  author = {Wei, Li},
-  title = {Illustrative shelf numbering},
-  journal = {Example Library Journal},
-  year = {2024},
-  pages = {3--5}
-}
-
-@misc{guide,
-  author = {{Example Library Team}},
-  title = {Illustrative index guide},
-  year = {2023},
-  url = {https://example.org/guide},
-  entrysubtype = {engineering}
+@article{lin2020,
+  author = {Lin, Mei},
+  title = {Annotation practice},
+  journal = {Example Journal},
+  year = {2020},
+  pages = {8--13}
 }
 ```
 
-在 Skill 根目录运行，示例需要 Python 3.9+。
-
-```sh
-export PYTHONDONTWRITEBYTECODE=1
-python3 scripts/bib_manager.py --dedup --bib /tmp/citation-example/library.bib \
-  --work-dir /tmp/citation-example/work
-python3 scripts/sync_and_verify_citations.py --manuscript /tmp/citation-example/draft.md \
-  --bib /tmp/citation-example/library.bib --style gbt7714 \
-  --work-dir /tmp/citation-example/work --output-dir /tmp/citation-example/output
-python3 scripts/sync_and_verify_citations.py --verify-only \
-  --output-dir /tmp/citation-example/output
-```
-
-ILLUSTRATIVE EXAMPLE 的正文和文献表节选
+`evidence.md`
 
 ```markdown
-馆藏甲的索引设计使用示例指南 [1]。架号编排依据示例报告 [2]。
-
-## 参考文献
-
-[1] Example Library Team. Illustrative index guide[EB/OL]. 2023. https://example.org/guide.
-
-[2] WEI L. Illustrative shelf numbering[J]. Example Library Journal, 2024: 3–5.
+# Annotation practice — illustrative excerpt, page 8
+Record the reviewer decision for each page before proceeding.
 ```
 
-审计中首现编号映射为 `{"1":"guide","2":"shelves"}`，原来的 `[1]` 可回溯到 `shelves`。预期机械校验退出 `0`。
-缺失 DOI 或卷期留在 `warnings[]`；逐句来源仍待核查，见 `citation_audit.json`。
-按 `--style apa` 运行时，这两处引用改为作者—年份，文末按作者排序。`references_clean.bib` 仍随稿件输出。
+## 调用和示意输出
+
+从提交目录执行以下命令，然后实际打开源材料和候选。扫描得到 1 条原始记录和 1 条候选。阶段 `result.json` 的状态为 `partial`，索引中的证据文件是 `s5`。
+
+```sh
+python3 scripts/inspect_citations.py --case-json demo/in/case.json \
+  --work-dir demo/work --output-dir demo/out --source demo/in/evidence.md \
+  --init-checkpoint
+```
+
+在 `demo/out/revised_manuscript.md` 保存可编辑正文。
+
+```markdown
+Write down the reviewer decision for each page [1].
+```
+
+在 `demo/out/references_formatted.md` 保存文献表。
+
+```markdown
+# References
+[1] M. Lin, “Annotation practice,” Example Journal, pp. 8--13, 2020.
+```
+
+核对这组教学材料之后，在 `demo/out/result.json` 保存以下结果。实际运行时把索引中的 SHA-256、字节数作为出处属性保留，并按实际契约组织证据。
+
+```json
+{
+  "case_id": "illustrative-example",
+  "status": "success",
+  "revised_manuscript": "revised_manuscript.md",
+  "references_formatted": "references_formatted.md",
+  "sources": [{"source_id": "s5", "path": "in/evidence.md", "source_location": "p. 8"}],
+  "uncertainty": ["The illustrative input supplies no DOI."],
+  "change_records": [{
+    "manuscript_line": 1,
+    "citation": "[1]",
+    "ref_id": "lin2020",
+    "evidence_state": "observed_fact",
+    "source_id": "s5",
+    "source_location": "p. 8, instruction sentence"
+  }]
+}
+```
+
+```sh
+python3 scripts/verify_citations.py --case-json demo/in/case.json \
+  --work-dir demo/work --output-dir demo/out
+```
+
+预期退出 `0`，报告中编号集合为 `[1]`。书目缺 DOI 提示可留在 `warnings[]`。正文改成 `[9]` 后会提示孤引、文末未引条目及首次出现乱序；契约要求的文件被删去则退出 `1`。

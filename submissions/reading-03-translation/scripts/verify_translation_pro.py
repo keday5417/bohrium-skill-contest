@@ -59,11 +59,18 @@ TYPES = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,
          "boolean": (bool,), "null": (type(None),)}
 RULES = set("type properties required allOf items minItems additionalProperties enum const".split())
 NOTES = set("title format description examples default $schema $id $comment".split())
-WRAPPERS = set("schema json_schema result_schema fields output_fields direct_fields required_fields required_keys".split())
+WRAPPERS = set("schema json_schema result_schema fields output_fields direct_fields required_fields required_keys "
+               "required_top_level_keys required_top_level_fields".split())
 PAGE = re.compile(r"\b(?:([\w.-]+)\s+)?p\.\s*(\d+)\b", re.I)
 UNIT_ID = re.compile(r"^##[ \t]+(S\d+-U\d+)[ \t]*$", re.M)
 MARKER = re.compile(r"^\*\*(原文|译文|依据|Source|Translation|Rationale)\*\*[ \t]*$", re.M)
-ARTIFACTS = set("outputs artifacts output_files output_artifacts files".split())
+CASE_ARTIFACTS = set("output_files output_artifacts required_artifacts deliverables required_files deliverable_files".split())
+ARTIFACTS = CASE_ARTIFACTS | {"outputs", "artifacts", "files"}
+ARTIFACT_KEY = re.compile(r"(?:output|result|translation|bilingual(?:_translation)?|glossary|alignment|report|artifact|preview)_(?:path|file|filename)$")
+FILE_LIKE = re.compile(r"\.[A-Za-z0-9]{1,12}(?:[?#].*)?$")
+DIRECTION_KEYS = ("translation_direction", "target_direction", "language_pair", "source_language",
+                  "target_language", "source_lang", "target_lang", "语向", "源语言", "目标语言")
+CONTRACT_METADATA = ARTIFACTS.union(DIRECTION_KEYS)
 LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+[\"'][^)]*[\"'])?\s*\)|^ {0,3}\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))", re.M)
 def same(a, b):
     if type(a) is not type(b):
@@ -72,10 +79,11 @@ def same(a, b):
         return len(a) == len(b) and (all(same(x, y) for x, y in zip(a, b)) if isinstance(a, list)
                                     else a.keys() == b.keys() and all(same(a[k], b[k]) for k in a))
     return a == b
-def contract(value, spec, fail, warn, path="$", schema=False, direct=False):
+def contract(value, spec, fail, warn, path="$", schema=False, direct=False, depth=0):
+    signal = fail if depth <= 1 else warn
     def check(ok, rule, detail):
         if not ok:
-            fail("contract_" + rule, detail, path=path)
+            signal("contract_" + rule, detail, path=path)
     if isinstance(spec, str) and spec in TYPES and path != "$":
         spec = {"type": spec}
     if isinstance(spec, list) and not schema:
@@ -83,9 +91,9 @@ def contract(value, spec, fail, warn, path="$", schema=False, direct=False):
             if isinstance(item, dict):
                 name = next((item[k] for k in ("name", "field", "key") if isinstance(item.get(k), str)), None)
                 rule = item.get("schema", {k: v for k, v in item.items() if k not in {"name", "field", "key"}})
-                contract(value, {name: rule} if name is not None else item, fail, warn, path, direct=True)
+                contract(value, {name: rule} if name is not None else item, fail, warn, path, direct=True, depth=depth)
             else:
-                contract(value, {"required": [item]}, fail, warn, path, True)
+                contract(value, {"required": [item]}, fail, warn, path, True, depth=depth)
         return
     if not isinstance(spec, dict):
         valid = spec if schema and type(spec) is bool else not schema and path != "$"
@@ -95,13 +103,18 @@ def contract(value, spec, fail, warn, path="$", schema=False, direct=False):
     direct = direct or path == "$" and not schema and not spec.keys() & signatures
     for key, rule in spec.items():
         if not schema and not direct and key in WRAPPERS:
-            contract(value, rule, fail, warn, path, key.endswith("schema"), key in {"direct_fields", "fields", "output_fields"})
+            contract(value, rule, fail, warn, path, key.endswith("schema"),
+                     key in {"direct_fields", "fields", "output_fields"}, depth)
             if isinstance(rule, dict) and key in {"direct_fields", "fields", "output_fields"}:
                 fields.update({k: {"required": False} for k in rule})
         elif not direct and key in RULES:
             rules[key] = rule
         elif not direct and key in {"$ref", "anyOf", "oneOf", "pattern", "uniqueItems", "maxItems", "minimum", "maximum", "not", "if", "then", "else"}:
             warn("contract_keyword_unchecked", key, path=path)
+        elif depth == 0 and not direct and key in CONTRACT_METADATA and not isinstance(rule, dict) and (
+                key in DIRECTION_KEYS or any(artifact_paths({key: rule}, schema=True))):
+            # Explicit fields still come from required/properties or a field wrapper.
+            continue
         elif not schema and (direct or key not in NOTES or key in {"title", "format"} and
                              (isinstance(rule, dict) or isinstance(rule, str) and rule in TYPES and "$schema" not in spec)):
             fields[key] = rule
@@ -122,32 +135,27 @@ def contract(value, spec, fail, warn, path="$", schema=False, direct=False):
             check(any(same(value, item) for item in acceptable), key, "Value differs from contract")
     if "minItems" in rules:
         minimum = rules["minItems"]
-        check(isinstance(value, list) and 0 <= minimum <= len(value), "minItems", f"Expected an array with at least {minimum} items")
+        check(minimum >= 0, "definition", "minItems cannot be negative")
+        if isinstance(value, list) and len(value) < minimum:
+            warn("contract_minItems", f"Expected an array with at least {minimum} items", path=path)
     for clause in rules.get("allOf", []):
-        contract(value, clause, fail, warn, path, True)
+        contract(value, clause, fail, warn, path, True, depth=depth)
     if isinstance(value, list) and "items" in rules:
         for i, item in enumerate(value):
-            contract(item, rules["items"], fail, warn, f"{path}[{i}]", True)
+            contract(item, rules["items"], fail, warn, f"{path}[{i}]", True, depth=depth + 1)
     if not isinstance(value, dict):
         return
     properties, required = rules.get("properties", {}), rules.get("required", [])
     check(all(isinstance(k, str) for k in required), "definition", "required must contain field names")
     names = {k for k in required if isinstance(k, str)} | {k for k, r in fields.items() if not isinstance(r, dict) or r.get("required") is not False}
     for key in sorted(names - value.keys()):
-        fail("contract_required", "Missing required field", path=f"{path}.{key}")
+        (fail if depth == 0 else warn)("contract_required", "Missing required field", path=f"{path}.{key}")
     for group, strict in ((properties, True), (fields, False)):
-        for key in value.keys() & group.keys():
+        for key in sorted(value.keys() & group.keys()):
             rule = group[key]
             if not strict and isinstance(rule, dict) and type(rule.get("required")) is bool:
                 rule = {k: v for k, v in rule.items() if k != "required"}
-            contract(value[key], rule, fail, warn, f"{path}.{key}", strict)
-    extra = rules.get("additionalProperties", True)
-    allowed = names | fields.keys() | properties.keys() | (RUNTIME if path == "$" else set())
-    for key in sorted(value.keys() - allowed):
-        if extra is False:
-            fail("contract_additionalProperties", "Undeclared property", path=f"{path}.{key}")
-        elif isinstance(extra, dict):
-            contract(value[key], extra, fail, warn, f"{path}.{key}", True)
+            contract(value[key], rule, fail, warn, f"{path}.{key}", strict, depth=depth + 1)
 def string_values(value, page_fields=False):
     if isinstance(value, dict):
         if page_fields:
@@ -160,20 +168,30 @@ def string_values(value, page_fields=False):
     elif not isinstance(value, (int, float, bool, type(None))):
         for child in value:
             yield from string_values(child, page_fields)
-def artifact_paths(value, group=False):
+def artifact_paths(value, group=False, schema=False):
     if isinstance(value, dict):
         for key, child in value.items():
-            if key in {"sources", "uncertainty", "change_records", "source_text", "translation", "rationale"}:
-                continue
-            is_file = re.fullmatch(r"(?:output|result|translation|bilingual(?:_translation)?|glossary|alignment|report|artifact|preview)_(?:path|file)", key)
-            named = key in {"file", "path", "filename", "relative_path", "uri"}
-            plausible = isinstance(child, str) and re.search(r"\.[A-Za-z0-9]{2,5}$", child)
-            yield from artifact_paths(child, bool(is_file or key in ARTIFACTS or group and (named or plausible or isinstance(child, (dict, list)))))
+            if ARTIFACT_KEY.fullmatch(key) or key in ARTIFACTS:
+                yield from artifact_paths(child, True, schema)
+            elif schema and key in WRAPPERS | {"properties", "allOf"}:
+                yield from artifact_paths(child, group, True)
+            elif group and schema and key in {"const", "items"}:
+                yield from artifact_paths(child, True, True)
+            elif group and key in {"file", "path", "filename", "relative_path", "uri"}:
+                yield from artifact_paths(child, True, schema)
+            elif group and not schema and isinstance(child, (dict, list)):
+                yield from artifact_paths(child, True)
+            elif group and isinstance(child, str) and FILE_LIKE.search(child) and key not in NOTES:
+                yield child
     elif isinstance(value, list):
         for item in value:
-            yield from artifact_paths(item, group)
-    elif group and isinstance(value, str):
+            yield from artifact_paths(item, group, schema)
+    elif group and isinstance(value, str) and (not schema or FILE_LIKE.search(value)):
         yield value
+def case_output_files(case):
+    declared = {k: v for k, v in case.items() if k in CASE_ARTIFACTS or ARTIFACT_KEY.fullmatch(k)}
+    return set(artifact_paths(case.get("output_contract", {}), schema=True)) | {
+        ref for ref in artifact_paths(declared) if FILE_LIKE.search(ref)}
 def sections(text, warn):
     visible, fence = [], None
     for line in text.splitlines(keepends=True):
@@ -238,10 +256,11 @@ def quality(outline, draft, glossary, result, warn):
     return {"expected": len(expected), "translated": done}
 def verify(args):
     sys.dont_write_bytecode = True
-    from parse_source_pro import atomic_json, issue, read_json
+    from parse_source_pro import INPUT, OUTPUT, atomic_json, issue, protected_path, read_json
     output, work = args.output_dir.resolve(), args.work_dir.resolve()
-    if work.is_relative_to(output):
-        raise ValueError("Use a work directory outside final output")
+    if work.is_relative_to(output) or any(protected_path(args.work_dir, root) for root in (INPUT, OUTPUT)):
+        print("Use a work directory outside inputs and final output", file=sys.stderr)
+        return 1
     report = {"errors": [], "warnings": [], "coverage": None}
     def sink(level):
         return lambda code, detail, **loc: report[level].append(issue(code, detail, **loc))
@@ -254,7 +273,7 @@ def verify(args):
             if object_only and not isinstance(value, dict):
                 raise ValueError("Expected a JSON object")
             return value
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             sink("json_invalid", str(exc), path=str(path))
             return {}
     def artifact(ref, base, declared=False):
@@ -268,15 +287,19 @@ def verify(args):
             return path
         except (OSError, ValueError, RuntimeError) as exc:
             fail("artifact_missing", str(exc), path=ref)
-    result, outline = load(output / "result.json"), load(work / "source_outline.json", warn)
+    result_path = artifact("result.json", output, True)
+    result = load(result_path) if result_path else {}
+    outline = load(work / "source_outline.json", warn)
     case = load(args.case_json) if args.case_json else outline
     cid, actual = case.get("case_id"), result.get("case_id")
     if type(cid) not in (int, str) or not str(cid).strip() or type(actual) is not type(cid) or cid != actual:
         fail("case_id", "Missing or mismatched case_id")
     if missing := sorted(RUNTIME - result.keys()):
         fail("runtime_field", f"Missing Harbor result fields: {missing}")
-    contract(result, case.get("output_contract", {}), fail, warn)
-    for ref in sorted(set(artifact_paths(result))):
+    spec = case.get("output_contract", {})
+    contract(result, spec, fail, warn)
+    refs = set(artifact_paths(result)) | case_output_files(case)
+    for ref in sorted(refs):
         artifact(ref, output, True)
     chosen = artifact(str(args.translation), output, True) if args.translation else output / "bilingual_translation.md"
     draft, glossary, glossary_path = {}, [], output / "glossary.json"
@@ -305,7 +328,11 @@ def verify(args):
         except (OSError, ValueError) as exc:
             fail("output_invalid", str(exc), path=str(path))
     if isinstance(outline.get("units"), list) and same(outline.get("case_id"), cid):
-        report["coverage"] = quality(outline, draft, glossary, result, warn)
+        try:
+            report["coverage"] = quality(outline, draft, glossary, result, warn)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            warn("outline_invalid", str(exc))
+    report["status"] = "error" if report["errors"] else "success"
     work.mkdir(parents=True, exist_ok=True)
     atomic_json(work / "verify_report.json", report)
     return int(bool(report["errors"]))

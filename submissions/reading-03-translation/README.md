@@ -1,4 +1,4 @@
-# 文献翻译与双语对齐 v3.0
+# 文献翻译与双语对齐 v4.0
 
 这是面向科研文献的 Agent Skill。适用于术语表驱动翻译、长文节选、逐段双语对照、跨栏及跨页接续、图表核查和公式与引用的保留。以实际源文件和任务范围为依据，交付可编辑译稿、术语表、范围覆盖记录和证据定位。
 
@@ -6,9 +6,19 @@
 
 | 环节 | 输入与处理 | 落盘 |
 |---|---|---|
-| 解析 | 读取实际材料与准确路径，计算 SHA-256。PDF 按页面文字几何分栏，保留跨栏对象、候选表格、题注和坐标。 | 工作区 source_outline.json、clean_source_units.md、按需生成的 PNG |
-| 翻译 | Agent 按术语表锁定译名，结合原页回看接续句、极性、条件、关系和计量口径，制作逐段对照。 | 可编辑双语稿、glossary.json、按原契约填充的 result.json |
+| 解析 | 读取实际材料与准确路径，计算 SHA-256。PDF 按页面文字几何分栏，保留跨栏对象、候选表格、题注和坐标。 | 工作区四件套与按需生成的 PNG |
+| 翻译 | Agent 锁定译名，按连续批次回看接续句、极性、条件、量纲和原页，制作逐段对照。 | 按已核实范围保存阶段译稿和覆盖记录 |
+| 交付 | 依据实际任务文件名和契约补齐结构化结果，标明待核位置。 | 可编辑双语稿、glossary.json、result.json |
 | 校验 | 读最终磁盘文件，检查契约、字符、围栏和声明产物，报告覆盖与词面复核信号。 | 工作区 verify_report.json |
+
+一次默认解析生成四个文件：
+
+| 文件 | 内容 |
+|---|---|
+| `source_outline.json` | 原文件路径、SHA-256、锚点、原文、保护标记和提取诊断 |
+| `clean_source_units.md` | 依版序排列的原文阅读副本 |
+| `contract_summary.json` | 案例标识、声明的顶层必填键、显式语向、声明文件名及建议文件名。空值须回查任务原文 |
+| `terminology_and_chunks.md` | 词形频次、首现与定义来源、缩写全称候选、连续 ID 批次及公式、表格与引用密度 |
 
 版面索引把 PDF 几何判断和翻译判断连到同一单元。术语回填、覆盖台账与保护标记使人工复核能直达漏段、漂移、数字和引文所在原句。相对基础 Agent 的翻译增益与耗时变化可用配对运行验证。评估时固定模型、输入与预算，并保留实际运行记录。[本地自测协议](references/self_eval_benchmark.md)
 
@@ -30,8 +40,7 @@ Harbor 后端以运行时实际能力为准。Python PDF 库由其各自发行�
 先读 /input/task.md 和 /input/case.json，确认要翻译的实际材料、版本和范围。运行以下解析命令并查输出索引。
 
 ~~~sh
-python3 /skills/weekly-skill/scripts/parse_source_pro.py \
-  --case-json /input/case.json --work-dir /app/work
+python3 /skills/weekly-skill/scripts/parse_source_pro.py
 ~~~
 
 按 SKILL.md 制作与复核译稿。按任务的所有原字段及 case_id 写入 /app/output/result.json，连同实际可编辑成果保存到 /app/output。全部核实后由 Agent 显式确认 success。任何未译或不能核实的部分都要有位置和原因。最后一次保存后执行以下核验命令。
@@ -54,11 +63,11 @@ python3 scripts/verify_translation_pro.py --standalone --work-dir scratch --outp
 
 --pages 和 --render-pages 接受单个物理页或含端点的范围。预览页可超出提取范围。--ocr 只处理选定范围内文字稀少的 PDF 页，默认语种 eng。核验使用 --case-json 读取实际契约，独立运行的 --standalone 从 outline 取案例标识。--translation 指定工作稿名，路径相对输出目录或为其中的绝对路径。默认寻找 bilingual_translation.md 及 glossary.json。
 
-case.json 可用 materials 数组与 path、source_id 声明源文件。路径声明有缺失时，索引记录缺失位置；只有完全没有声明时才扫描输入目录里的受支持文件。解析退出 0 表示生成了可用单元，部分材料失败或低文字页仍可有问题项。退出 1 表示没有取得可用内容或发生无法开始的异常。每轮读取 outline 的 sources、issues 与范围；修改范围或重提后校对原译稿 ID。
+case.json 可用 materials 数组与 path、source_id 声明源文件。路径声明有缺失时，索引记录缺失位置；只有完全没有声明时才扫描输入目录里的受支持文件。解析工作目录默认为 /app/work，可通过 --work-dir 指定可写位置。输入目录 /input 和最终目录 /app/output（包括符号链接指向的子目录）受保护。退出 0 表示生成了可用单元，部分材料失败或低文字页仍可有问题项。没有可用单元时仍保存四件套并退出 1，参数错误的退出码由 argparse 给出。每轮读取 outline 的 sources、issues 与范围；修改范围或重提后校对原译稿 ID。
 
 ## 核验和交接
 
-校验器的硬错误包含非法 JSON、重复键、case_id 错误、契约必填、类型、常量、枚举、minItems 和额外字段限制，以及失效的本地交付引用、乱码和 Markdown 围栏问题。在闭合的根对象中保留赛题强制的五个运行时字段。复杂 JSON Schema 关键字需依任务原契约继续核查。退出 1 时读取 errors 并处理。术语、覆盖、顺序、保护标记、页码及限定的词面警告仍退出 0，逐条核源后再确认状态。文章有多种合理译法时，在 change_records 保留修改理由。
+校验器硬错误包括非法或重复键 JSON、case_id 不符、Harbor 字段缺失、契约的顶层必填与结构约束、声明产物缺失或越界、文件编码或关键字形损坏及未闭合 Markdown 围栏。额外领域字段可以保留，嵌套约束、覆盖、语义、术语、顺序、保护标记及页码线索进入 warnings。复杂 JSON Schema 关键字仍需对照原契约。核验退出 1 时处理 errors，退出 0 时 verify_report.json 的 status 为 success，再按警告回核原文。核验报告状态描述机械门禁，result.json 的状态由 Agent 根据真实完成度判断。
 
 明确低文字量页面的实际情况。OCR 可能误读上下标、引号、负号、小数点与希腊字母。复杂三栏、侧栏、通栏标题、合并单元格、旋转页和页内图像公式需要回看原页。Poppler 的规则候选依赖表题与相邻对齐行，需验收表格边界；PDF 的段落号是此布局中的定位编号。XML 路径与 ID、JSON Pointer 和文本行号用于定位对应结构。原 PDF 与人工范围清单始终作为复核依据。
 

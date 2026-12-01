@@ -18,7 +18,7 @@ from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
 
 sys.dont_write_bytecode = True
-from verify_translation_pro import BAD_TEXT, FENCE, protected
+from verify_translation_pro import BAD_TEXT, DIRECTION_KEYS, FENCE, case_output_files, contract, protected
 
 SUFFIXES = {".pdf", ".md", ".tex", ".txt", ".json", ".xml"}
 MATERIALS = set("materials documents document files artifacts attachments sources assets pdf pdfs "
@@ -31,6 +31,10 @@ HEADING = re.compile(r"^(?:#{1,6}\s+|\\(?:sub)*section\*?\{|(?:\d+(?:\.\d+)*[. ]
 CAPTION = re.compile(r"^(?:Fig(?:ure)?\.?|Table|图|表)\s*[A-Z]?\d+", re.I)
 VERSION = re.compile(r"^.{0,35}(?:arXiv:|preprint|accepted manuscript|version of record|dissertation|预印本).{0,130}$", re.I | re.M)
 WORK = Path("/app/work")
+INPUT = Path("/input")
+OUTPUT = Path("/app/output")
+WORK_FILES = {"source_outline.json", "clean_source_units.md", "contract_summary.json",
+              "terminology_and_chunks.md", "verify_report.json"}
 def read_json(path, raw=None, parse_number=None):
     def unique(pairs):
         obj = {}
@@ -78,12 +82,15 @@ def declarations(value, active=False):
         yield value, None
 def materials(args, case, issues):
     root = args.case_json.resolve().parent if args.case_json else Path.cwd()
-    excluded = {p.resolve() for p in (args.case_json, root / "task.md", Path("/app/output"), args.work_dir) if p}
+    excluded = {p.resolve() for p in (args.case_json, root / "task.md") if p}
     def valid(p):
-        return p.suffix.lower() in SUFFIXES and p.is_file() and not excluded.intersection((p, *p.parents))
+        return (p.suffix.lower() in SUFFIXES and not protected_path(p, OUTPUT)
+                and p not in excluded and not (p.parent == args.work_dir and p.name in WORK_FILES) and p.is_file())
     declared = [(str(p.absolute()), None) for p in args.input] or list(declarations(case))
     if not declared:
         return {p.resolve(): None for p in sorted(root.rglob("*")) if valid(p.resolve()) and
+                not (args.work_dir != root and args.work_dir.is_relative_to(root)
+                     and p.resolve().is_relative_to(args.work_dir)) and
                 not any(part.startswith(".") for part in p.relative_to(root).parts)}
     found = {}
     for locator, sid in declared:
@@ -351,6 +358,142 @@ def page_range(value):
     if not match or not 0 <= int(match[2] or match[1]) - int(match[1]) <= 2000:
         raise argparse.ArgumentTypeError("Expected a positive physical page or inclusive range of up to 2001 pages")
     return int(match[1]), int(match[2] or match[1])
+def protected_path(path, root):
+    return Path(os.path.abspath(path)).is_relative_to(root) or path.resolve().is_relative_to(root.resolve())
+def contract_summary(case):
+    spec = case.get("output_contract", {})
+    keys = set()
+    def collect(code, _detail, *, path):
+        if code == "contract_required":
+            keys.add(path[2:])
+    contract({}, spec, collect, lambda *_args, **_kw: None)
+    direction = {}
+    for label, container in (("case", case), ("translation", case.get("translation")),
+                             ("task", case.get("task")),
+                             ("constraints", case.get("constraints")), ("requirements", case.get("requirements")),
+                             ("output_contract", spec)):
+        if isinstance(container, dict):
+            direction.update({f"{label}.{key}": container[key] for key in DIRECTION_KEYS if key in container})
+    return dict(case_id=case["case_id"], required_top_level_keys=sorted(keys), translation_direction=direction,
+                declared_output_files=sorted(case_output_files(case)),
+                suggested_output_files=["result.json", "bilingual_translation.md", "glossary.json"])
+
+WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*")
+STOP = set("the a an as and or is are was were be been by at in for from to of on this that these those it its "
+           "which with without we our they their can may not only has have will can using based et al fig table".split())
+ACRONYM = re.compile(r"\(([A-Z][A-Z0-9-]{1,11})\)")
+DEFINITION = re.compile(r"\b(?:is|are|was|were)\s+(?:here\s+)?(?:defined as|called|referred to as)\b", re.I)
+WRAPPED_HYPHEN = re.compile(r"(?<=\w)[-\u00ad\u2010]\n(?=\w)")
+
+def expansion(prefix, acronym):
+    letters = "".join(c.lower() for c in acronym if c.isalnum())
+    words = list(WORD.finditer(prefix))[-min(len(letters) + 5, 2 * len(letters)):]
+    if not words or prefix[words[-1].end():].strip():
+        return None
+    phrase = prefix[words[0].start():].rstrip()
+    end = len(phrase)
+    for i in range(len(letters) - 1, -1, -1):
+        end = phrase.lower().rfind(letters[i], 0, end)
+        while i == 0 and end > 0 and phrase[end - 1].isalnum():
+            end = phrase.lower().rfind(letters[i], 0, end)
+        if end < 0:
+            return None
+    return phrase[end:]
+
+def terminology(units, limit=40):
+    counts, first, definitions = Counter(), {}, {}
+    for unit in units:
+        uid, body = unit["unit_id"], unit["source_text"]
+        # Join only discretionary hyphens for term matching. Leave the indexed source intact.
+        if unit["anchor"].get("page"):
+            body = re.sub(r"(?<=\w)\u00ad\n(?=\w)", "", body)
+        for part in re.split(r"(?<=[.!?。！？])\s+|\n\s*\n", body):
+            sentence = " ".join(part.split())
+            for match in ACRONYM.finditer(sentence):
+                acronym = match[1]
+                full = expansion(sentence[:match.start()], acronym)
+                if full:
+                    definitions.setdefault(acronym, (uid, full, sentence))
+            if match := DEFINITION.search(sentence):
+                subject = sentence[:match.start()].strip(" #")
+                words = WORD.findall(subject)
+                if 1 <= len(words) <= 5 and " ".join(words) == subject:
+                    key = subject if subject.isupper() else subject.lower()
+                    definitions.setdefault(key, (uid, None, sentence))
+            for phrase in re.findall(r"[A-Za-z0-9-]+(?:[ \t]+[A-Za-z0-9-]+)*", sentence):
+                words = WORD.findall(phrase)
+                for start, word in enumerate(words):
+                    if word.lower() in STOP or len(word) < 2:
+                        continue
+                    for length in range(1, min(3, len(words) - start) + 1):
+                        span = words[start:start + length]
+                        if span[-1].lower() in STOP:
+                            continue
+                        key = word if length == 1 and word.isupper() else " ".join(span).lower()
+                        counts[key] += 1
+                        first.setdefault(key, uid)
+    ranked = sorted((k for k in counts.keys() | definitions.keys()
+                     if k in definitions or k.isupper() or "-" in k or counts[k] >= 2 and " " in k),
+                    key=lambda k: (k not in definitions, not k.isupper(), -counts[k], k))
+    terms = []
+    for term in ranked[:limit]:
+        row = dict(term=term, count=counts[term], first_unit=first.get(term))
+        if term in definitions:
+            uid, full, sentence = definitions[term]
+            row.update(definition_unit=uid, full_form=full, definition_sentence=sentence)
+        terms.append(row)
+    return terms
+
+def translation_chunks(units):
+    batch, size, previous = [], 0, None
+    for unit in units:
+        anchor, body = unit["anchor"], unit["source_text"]
+        here = (unit["source_id"], anchor.get("page"))
+        heading = anchor.get("kind") == "heading" or HEADING.match(body)
+        if batch and (here != previous or heading or len(batch) >= 12 or size + len(body) > 8000):
+            yield batch
+            batch, size = [], 0
+        batch.append(unit)
+        size += len(body)
+        previous = here
+    if batch:
+        yield batch
+
+def guide(units, terms):
+    def cell(value):
+        return str(value if value else "—").replace("|", r"\|")
+    lines = ["# 术语候选与连续翻译批次", "",
+             "频次来自抽取得到的词形。缩写展开和定义句是原文候选，须回锚点确认词义、作用域与译名。",
+             "跨栏、跨页续句可跨批次阅读。各单元按此顺序只交付一次。密度为每千原文字符中的可识别标记数。", "",
+             "## 翻译批次", "",
+             "| 单元范围 | 位置 | 单元数 | 公式 / 表格 / 引用计数 | 总密度 | 断行连字符候选 |",
+             "| --- | --- | ---: | --- | ---: | --- |"]
+    for batch in translation_chunks(units):
+        count, hyphens, size = Counter(), [], 0
+        for unit in batch:
+            body, anchor = unit["source_text"], unit["anchor"]
+            size += len(body)
+            for token in unit["protected"]:
+                if token["kind"] in {"formula", "citation"}:
+                    count[token["kind"]] += token["count"]
+            count["table"] += int(anchor.get("kind", "").startswith("table") or
+                                  any(mark in body for mark in ("\n| ---", r"\begin{tabular", r"\toprule")))
+            if anchor.get("page") and (WRAPPED_HYPHEN.search(body) or body.endswith(("-", "\u00ad", "\u2010"))):
+                hyphens.append(unit["unit_id"])
+        first, last = batch[0], batch[-1]
+        anchor = first["anchor"]
+        location = f"p.{anchor['page']}" if "page" in anchor else (
+            f"行 {anchor['line_start']}–{last['anchor']['line_end']}" if "line_start" in anchor else cell(first["source_id"]))
+        lines.append(f"| {first['unit_id']}–{last['unit_id']} | {location} | {len(batch)} | "
+                     f"{count['formula']} / {count['table']} / {count['citation']} | "
+                     f"{1000 * sum(count.values()) / max(1, size):.1f} | {cell(', '.join(hyphens))} |")
+    lines += ["", "## 术语候选", "", "| 词形 | 次数 | 首现单元 | 定义单元 | 候选全称 | 原文定义句 |",
+              "| --- | ---: | --- | --- | --- | --- |"]
+    for term in terms:
+        lines.append("| " + " | ".join(cell(term.get(k)) for k in
+                     ("term", "count", "first_unit", "definition_unit", "full_form", "definition_sentence")) + " |")
+    return "\n".join(lines) + "\n"
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-json", type=Path)
@@ -362,11 +505,12 @@ def main():
     parser.add_argument("--ocr-lang", default="eng")
     args = parser.parse_args()
     if not args.case_json and not args.input:
-        args.case_json = next((p for p in (Path("/input/case.json"), Path("case.json")) if p.is_file()), Path("/input/case.json"))
+        args.case_json = next((p for p in (INPUT / "case.json", Path("case.json")) if p.is_file()), INPUT / "case.json")
     work = args.work_dir.resolve()
-    runtime = Path("/input/case.json").is_file() or args.work_dir.absolute().is_relative_to("/app") or work.is_relative_to("/app")
-    if (runtime and not work.is_relative_to(WORK)) or work.is_relative_to(Path("/app/output").resolve()):
-        parser.error("Harbor writes must stay under /app/work, separate from final output")
+    if any(protected_path(args.work_dir, root) for root in (OUTPUT, INPUT)):
+        parser.error("Work directory must be outside /app/output and /input")
+    if args.case_json and protected_path(args.case_json, OUTPUT):
+        parser.error("Case input must be outside /app/output")
     if args.ocr and not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", args.ocr_lang):
         parser.error("Expected Tesseract language codes joined by +")
     args.work_dir = work
@@ -374,7 +518,7 @@ def main():
     case = read_json(args.case_json) if args.case_json else {"case_id": args.input[0].stem}
     if not isinstance(case, dict) or type(case.get("case_id")) not in (str, int) or not str(case["case_id"]).strip():
         parser.error("Expected a nonempty string or integer case_id")
-    issues, sources, units, terms = [], [], [], Counter()
+    issues, sources, units = [], [], []
     paths = materials(args, case, issues)
     identifiers = set(paths.values())
     work.mkdir(parents=True, exist_ok=True)
@@ -402,18 +546,21 @@ def main():
                 if BAD_TEXT.search(body):
                     note("source_text_suspect", "Inspect original glyphs", unit_id=uid)
                 source["version_clues"].extend(sorted(set(VERSION.findall(body)) - set(source["version_clues"])))
-                terms.update(re.findall(r"\b[A-Z][A-Z0-9-]{1,}\b|\b[a-zA-Z]{3,}(?:-[a-zA-Z]{3,})+\b", body))
                 units.append(dict(unit_id=uid, source_id=sid, anchor={"source_id": sid, **loc}, source_text=body,
                                   protected=[dict(kind=k, token=t, count=n) for (k, t), n in protected(body).items()]))
         except Exception as exc:
             note("material_unreadable", str(exc), path=str(path))
+    terms, summary = terminology(units), contract_summary(case)
     out = dict(case_id=case["case_id"], sources=sources, units=units, issues=issues, physical_page_scope=args.pages,
-               term_candidates=[dict(term=t, count=n) for t, n in terms.most_common(50)])
+               output_contract=case.get("output_contract", {}), output_files=summary["declared_output_files"],
+               term_candidates=terms)
     atomic_json(work / "source_outline.json", out)
     headings = [f"[p.{a['page']}] ¶{a['paragraph']}" if "page" in a else json.dumps(a, ensure_ascii=False)
                 for a in (u["anchor"] for u in units)]
     md = "\n\n".join(f"## {u['unit_id']} {loc}\n\n{u['source_text']}" for u, loc in zip(units, headings))
     atomic_write(work / "clean_source_units.md", md.encode("utf-8", "backslashreplace"))
+    atomic_json(work / "contract_summary.json", summary)
+    atomic_write(work / "terminology_and_chunks.md", guide(units, terms).encode("utf-8", "backslashreplace"))
     print(f"{len(sources)} source(s), {len(units)} unit(s), {len(issues)} issue(s) in {work}")
     return int(not units)
 if __name__ == "__main__":

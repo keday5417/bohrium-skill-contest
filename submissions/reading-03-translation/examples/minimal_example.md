@@ -30,6 +30,7 @@ MARKDOWN
 cat > "$DEMO_DIR/input/case.json" <<'JSON'
 {
   "case_id": "illustrative-calibration",
+  "translation_direction": "English → Simplified Chinese",
   "materials": [{"source_id": "S01", "path": "note.md"}],
   "output_contract": {
     "required": ["title", "format", "outputs", "coverage_record"],
@@ -37,9 +38,18 @@ cat > "$DEMO_DIR/input/case.json" <<'JSON'
       "title": {"type": "string"},
       "format": {"const": "bilingual"},
       "outputs": {"type": "array", "minItems": 2, "items": {"type": "string"}},
-      "coverage_record": {"type": "array", "minItems": 3, "items": {"type": "string"}}
-    },
-    "additionalProperties": false
+      "coverage_record": {
+        "type": "object",
+        "required": ["translated", "untranslated", "excluded"],
+        "properties": {
+          "translated": {"type": "array", "items": {"type": "string"}},
+          "untranslated": {"type": "array", "items": {"type": "string"}},
+          "excluded": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "glossary": {"type": "object"},
+      "alignment": {"type": "array", "items": {"type": "object"}}
+    }
   }
 }
 JSON
@@ -61,7 +71,7 @@ checkpoint = {
     "uncertainty": ["Illustrative draft pending review"],
     "change_records": [{"action": "source_extraction", "detail": "Indexed original Markdown lines."}],
     "outputs": [],
-    "coverage_record": []
+    "coverage_record": {"translated": [], "untranslated": [u["unit_id"] for u in outline["units"]], "excluded": []}
 }
 (d / "output/result.json").write_text(json.dumps(checkpoint, ensure_ascii=False, indent=2), encoding="utf-8")
 PY
@@ -135,7 +145,8 @@ d = Path(sys.argv[1])
 p = d / "output/result.json"
 r = json.loads(p.read_text(encoding="utf-8"))
 r.update(outputs=["bilingual_translation.md", "glossary.json"],
-         coverage_record=["S01-U0001", "S01-U0002", "S01-U0003"], uncertainty=[])
+         coverage_record={"translated": ["S01-U0001", "S01-U0002", "S01-U0003"],
+                          "untranslated": [], "excluded": []}, uncertainty=[])
 r["change_records"].append({"action": "translate", "detail": "Aligned heading, paragraph and table."})
 p.write_text(json.dumps(r, ensure_ascii=False, indent=2), encoding="utf-8")
 PY
@@ -150,7 +161,7 @@ from pathlib import Path
 import sys
 d = Path(sys.argv[1])
 qa = json.loads((d / "work/verify_report.json").read_text(encoding="utf-8"))
-assert qa == {"errors": [], "warnings": [], "coverage": {"expected": 3, "translated": 3}}, qa
+assert qa == {"status": "success", "errors": [], "warnings": [], "coverage": {"expected": 3, "translated": 3}}, qa
 p = d / "output/result.json"
 r = json.loads(p.read_text(encoding="utf-8"))
 r["status"] = "success"
@@ -166,10 +177,11 @@ python3 "$skill_dir/scripts/verify_translation_pro.py" --case-json "$DEMO_DIR/in
 
 source_outline.json 包含同一来源的三个连续 ID，分别定位第 1、3、5–7 行。来源 SHA-256 和字节数由实际文件计算。第 2 个单元的保护标记包括 2.50 mg、[4] 和公式。第 3 个单元的表体维持原行列布局。
 
-门禁报告应为以下结构。译稿实际覆盖和原文核对完成后，result.json 的 status 为 success。术语与句义仍应由真实案例的译者回源确认。
+另外两份工作区产物显示取自案例的目标语向和顶层必填键，以及按标题及后续单元排列的批次。门禁报告应为以下结构。译稿实际覆盖和原文核对完成后，result.json 的 status 为 success。术语与句义仍应由真实案例的译者回源确认。
 
 ~~~json
 {
+  "status": "success",
   "errors": [],
   "warnings": [],
   "coverage": {"expected": 3, "translated": 3}

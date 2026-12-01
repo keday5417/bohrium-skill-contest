@@ -5,27 +5,21 @@ description: >-
   逐句守恒论断、限定、数字、公式和引用，并对已保存产物做机械核验。
 ---
 
-# 文献翻译与双语对齐 v3.0
+# 文献翻译与双语对齐 v4.0
 
-## 1. 确认任务与原文
+## Harbor 四步（64 次请求 / 900 秒）
 
-读取 /input/task.md 和 /input/case.json，确认 case_id、output_contract、语向、范围和指定术语。
-以实际材料版本为准。页范围须区分 PDF 物理页和印刷页，节范围须核到导读、续段和附录边界。
-~~~sh
-python3 /skills/weekly-skill/scripts/parse_source_pro.py --case-json /input/case.json --work-dir /app/work
-~~~
-先读 /app/work/source_outline.json 的来源、问题和单元索引，再按需读 clean_source_units.md 的原文。
-按物理页取段落时用 --pages 3-5。查看扫描、图片公式、疑似错栏或跨栏表，用 --render-pages 3-5。
---ocr 尝试恢复低文字量页，--ocr-lang eng+chi_sim 可选。回看原页核对 OCR、栏序和候选表格。
-用 sha256、bytes 和实际文件定位绑定每个 source_id。核实预印本、录用稿或正式排版版的线索并注明版本。
-已知准确路径缺失时保留缺项与原路径诊断。同名文件、错误领域标签和其他版本不足以补证。
+1. 读 `/input/task.md` 与 `/input/case.json`，运行 `python3 /skills/weekly-skill/scripts/parse_source_pro.py`。在 `/app/work` 取契约摘要、术语批次表、单元索引与原文。摘要缺语向或文件名时回查实际任务。
+2. 按原文锁定术语，逐批对齐翻译，先保存已核实单元及含缺口的诚实阶段结果，再补齐。
+3. 在 `/app/output` 保存双语稿 `bilingual_translation.md`、`glossary.json` 及完整 `result.json`。若任务指定交付名称和结构，依原契约落盘。
+4. 运行 `python3 /skills/weekly-skill/scripts/verify_translation_pro.py`，处理 `/app/work/verify_report.json` 的硬错误并逐条回核警告。报告通过、译稿与证据核实后，才将最终结果设为契约允许的 `status="success"`，保存后复跑。实质缺口应保留状态与定位。
 
-## 2. 制作译稿与可复核证据
+## 翻译方法
 
 ### 术语锁定与回填
 
-优先锁定研究对象、方法名、指标、对照组、干预、材料和变量。候选词只作检索线索。
-把候选词放回首次定义、方法操作和结论语境，判定词义、对象层级、单复数及大小写。
+优先锁定研究对象、方法名、指标、对照组、干预、材料和变量。在 terminology_and_chunks.md 优先核首定义与缩写全称，再按频次查漏。
+点开候选词的首现与定义单元，核对论文定义、方法操作和结论里的词义、对象层级及大小写。出现次数可帮忙排查覆盖，单次出现的关键变量和条件仍须入表。
 任务给定译名优先。其余术语按原文明确定义、同学科通用译名、可回溯的暂译顺序决定。
 每条术语表保留 source_term、target_term、首次位置、定义/依据及必要的 source_variants。
 缩写首次展开时给译名、原文全称和缩写。原文只提供缩写时保留简称并标明全称未报告。
@@ -45,8 +39,9 @@ python3 /skills/weekly-skill/scripts/parse_source_pro.py --case-json /input/case
 用前一单元结句和后一单元首句作短上下文。辨认代词、并列谓语、图注换行和新节起点。
 接续句先整句理解，保留两侧原文及锚点。按从句或意义边界分回各单元，交叉注明接续单元。
 段落跨栏只译一次。若译文语序要求跨单元重排，写出对应的原句范围和后段承接位置。
-对断行连字符，回看是否为印刷断行、复合词、基因名、型号或数值符号。保全词形后再合读。
-逐段译写，按节或连续短批次保存到可编辑稿。每批接续上批术语、末句、下一单元 ID。
+对断行连字符，查看原页与同词其他出现位置。确认属于排版断词时再连写。复合词、符号和型号中的实义连字符原样保留。若无法判定，保留字形并登记两侧锚点。
+从批次表按连续 ID 取原句，按节和物理页写入可编辑稿。公式、表格、引用密集的批次缩小区间，先查原页再译。每批接续上批术语、末句、下一单元 ID。
+同一单元含多句时保留句界，在依据标出有调整的原句范围。回看相邻批次末句与首句，检查是否指向同一条尚未完成的主句。
 保持原文标题级别、列表层级与并列关系。表头、表体、脚注与题注分别复核，数值逐列对照。
 对原文页眉、页码、版权元数据和重复表头逐项归属。任务排除的单元记录范围边界和理由。
 段落被解析器错并、漏提或拆开时，回原页补齐工作索引或重提后更新覆盖清单，保持 ID 可追溯。
@@ -86,9 +81,10 @@ rather than、versus、compared with 等按源语确定参照对象、差值计�
 小数逗号和千位分隔因语种而异，结合表头、单位和同列其他值确定原量。歧义处保留原写法并回源说明。
 当正文引用表格中的舍入值时，两处保留各自精度和原报告位置。差异影响解读时写入不确定性。
 识别 l/1、O/0、μ/u、连字符/负号、乘号和指数错读。用 PDF 图像核对可疑原字，不做批量替换。
-TeX 的公式、宏、上下标、对齐符和编号整段保全。公式后的符号定义和条件按源位置逐项翻译。
+TeX 可用时直接复制数学定界符、宏、上下标、对齐符、\label 和 \eqref。对齐环境的分行与编号一并保留。公式后的符号定义和条件按源位置逐项翻译。
 检查公式中变量大小写、希腊字母和算子方向。图片公式以物理页和框定位，无法识别则标未译。
-表格锁住行组、列序、合并表头、量纲、空值、脚注和显著性标志，逐格横读后纵读复核。
+跨栏三线表用原页上、中、下三条线确认表头、数据区和结尾。续页以原表号、列头及脚注接续，记录每个行组的实际起止页。原有 TeX 表保留 \toprule、\midrule、\bottomrule 和跨列结构。
+按组名与列名逐格对照原译，锁住列序、量纲、空值、脚注和显著性标志。多层表头可用 HTML 或原 TeX 保留跨度，再检查续表脚注仍绑定原行。
 在 Markdown 用空单元格保留原空格局，用转义竖线保全单元格内容。原文短横、NA、0 各自保留。
 对候选表格逐行回源核查行列边界。多层表头、斜线表头或合并单元格另记结构说明和可核对位置。
 引用 [n]、编号列表、DOI、URL、TeX 引用命令与文末编号保全。引用跟随其原文支撑的分句。
@@ -99,20 +95,32 @@ Fig./Table/Eq. 可按语向改称“图/表/式”，数字、子图字母和编
 
 按任务规定的主结果结构交付。默认将可编辑成果保存到 /app/output/bilingual_translation.md 和 glossary.json。
 双语稿用单独一行的“## S01-U0001”和“**原文**”“**译文**”“**依据**”作为字段标记。
-依据给精确锚点及难点译法的一句话理由，按 observed_fact、inference、unverified_or_missing 说明证据性质。
+依据给精确锚点及难点译法的一句话理由。区分原文明示、基于原句的解释和待核实缺口。
 为每个要求范围内的单元核对原文、译文和依据，列出 coverage_record 的已译、未译和排除范围。
 材料缺页、扫描不可辨认或原文字形未能确认时，在对应锚点标记 ⟦未译 / UNTRANSLATED⟧，写明缺口。
 译稿中的版面提取错误要以原文校正，记录调整前后及相邻锚点，并再查同页表格、题注与续句。
 对每条警告回到源句核查，确认译文保留了极性、范围、强度、术语、数字与引用。记录必要改动。
 
-## 3. 保存结果并验收
+## 契约与示例
 
-Agent 尽早在 /app/output/result.json 保存诚实的 partial 结果。按原 output_contract 逐字段补齐，
-保留 case_id、status、sources、uncertainty、change_records。闭合结构内按允许的字段承载覆盖资料。
-脚本的写入限于工作区。解析输出、预览和校验报告属于 /app/work，最终产物由 Agent 保存。
-先预检，再回源核对覆盖、警告、证据和实际输出。全部核实且通过后显式设 status="success"。
-有实质缺口时用契约允许的非成功状态并定位原因。最后一次保存译稿和结果以后再运行门禁。
-~~~sh
-python3 /skills/weekly-skill/scripts/verify_translation_pro.py --case-json /input/case.json --work-dir /app/work --output-dir /app/output
+用真实 `output_contract` 核对必填键、类型和嵌套结构。始终保存输入 `case_id`、`status`、`sources`、`uncertainty`、`change_records`。下列单组 JSON 是通用结构示例，占位值只展示部分完成的接口形状。锚点为 null 表示尚未取得证据。每个案例使用自己的契约、实际产物和标识。
+
+~~~json
+{
+  "case_id": "illustrative-placeholder",
+  "title": "〈标题占位〉",
+  "format": "bilingual",
+  "status": "partial",
+  "sources": [],
+  "uncertainty": ["〈待核缺口说明〉"],
+  "change_records": [],
+  "outputs": ["bilingual_translation.md", "glossary.json"],
+  "glossary": {"entries": []},
+  "coverage_record": {"translated": [], "untranslated": ["S01-U0001"], "excluded": []},
+  "alignment": [{"unit_id":"S01-U0001","anchor":null,"source_text":null,"translation":null}]
+}
 ~~~
-读 /app/work/verify_report.json。硬错误须处理后重跑，词面警告须人工判断。修改任何产物后重新执行。
+
+用 `--pages` 选择物理页范围。扫描、疑似错栏或图片公式可用 `--render-pages` 看原页，低文字量页可选 `--ocr`，并核对字形。词面警告用于定位复查，最终状态由译稿与原文核实决定。
+
+遇到错栏、合并表头或语义歧义时查 [翻译审校手册](references/translation_rubric_and_patterns.md)。本地命令、示例与配对评估入口见 [README](README.md)。

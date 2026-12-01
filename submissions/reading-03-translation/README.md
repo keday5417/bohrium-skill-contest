@@ -1,58 +1,65 @@
-# 科研文献翻译 v2.0
+# 文献翻译与双语对齐 v3.0
 
-用两个 Python 命令把真实文献锚点和最终译稿关联起来。脚本 1 保全来源、切分可定位的原文、可选写阶段检查点。Agent 直接用目标语言写双语稿、锁定术语表和 structured result。脚本 2 读取保存后的文件和原始 output_contract，报告结构错误和科学复核线索。
+这是面向科研文献的 Agent Skill。适用于术语表驱动翻译、长文节选、逐段双语对照、跨栏及跨页接续、图表核查和公式与引用的保留。以实际源文件和任务范围为依据，交付可编辑译稿、术语表、范围覆盖记录和证据定位。
 
-## 安装与依赖
+## 工作流
 
-将本目录作为 Skill 安装，入口为 SKILL.md。Harbor 安装后的路径是 /skills/weekly-skill。两份脚本需留在同一目录共用 JSON、标记和编码处理。支持 Python 3.9 及更高版本，Python 侧仅需标准库。PDF 原生文字提取走 PATH 中的 Poppler pdftotext，可分别运行 python3 --version 和 pdftotext -v 探测现场环境。所有资源随 Skill 交付。材料内容来自调用时挂载的输入。
+| 环节 | 输入与处理 | 落盘 |
+|---|---|---|
+| 解析 | 读取实际材料与准确路径，计算 SHA-256。PDF 按页面文字几何分栏，保留跨栏对象、候选表格、题注和坐标。 | 工作区 source_outline.json、clean_source_units.md、按需生成的 PNG |
+| 翻译 | Agent 按术语表锁定译名，结合原页回看接续句、极性、条件、关系和计量口径，制作逐段对照。 | 可编辑双语稿、glossary.json、按原契约填充的 result.json |
+| 校验 | 读最终磁盘文件，检查契约、字符、围栏和声明产物，报告覆盖与词面复核信号。 | 工作区 verify_report.json |
 
-Harbor 入口执行如下命令。准备与验证之间由 Agent 直接编辑 /app/output 中的产物。命令各自支持 --help。
+版面索引把 PDF 几何判断和翻译判断连到同一单元。术语回填、覆盖台账与保护标记使人工复核能直达漏段、漂移、数字和引文所在原句。相对基础 Agent 的翻译增益与耗时变化可用配对运行验证。评估时固定模型、输入与预算，并保留实际运行记录。[本地自测协议](references/self_eval_benchmark.md)
 
-~~~bash
-python3 /skills/weekly-skill/scripts/prepare_translation.py --init-checkpoint
-python3 /skills/weekly-skill/scripts/verify_translation.py
+## 运行依赖与安装
+
+将本目录作为 Skill 根目录使用，并保留 scripts、references、examples 的相对位置。Harbor 安装位置为 /skills/weekly-skill。本地完整示例可直接用 Python 3.9.6 运行。
+
+| 能力 | Harbor | 本地可选安装 |
+|---|---|---|
+| Markdown、TXT、TeX、JSON、XML 与最终核验 | Python 3.9+ 标准库 | Python 3.9+ |
+| PDF 几何与原生表格 | 优先探测可导入的 fitz 与其 find_tables 接口，依次向 pdfplumber 和 Poppler 降级 | 安装 PyMuPDF（优先选择带 find_tables 的版本）或 pdfplumber |
+| Poppler | 探测 pdftotext，优先读取 -bbox-layout，失败时尝试 -layout。若有 pdfinfo，核对物理页数 | 安装发行版的 poppler 或 poppler-utils，确保命令位于 PATH |
+| 原页预览与扫描件 OCR | 探测 pdftoppm，缺少时尝试 PyMuPDF 渲染。有 OCR 需求时还需 Tesseract 及语种数据 | 安装 Poppler 或 PyMuPDF；按文献安装 Tesseract 及所需语言包 |
+
+Harbor 后端以运行时实际能力为准。Python PDF 库由其各自发行包提供，可用 pip install pymupdf pdfplumber 安装 Python 支持。依赖的操作系统组件和语种包参照环境选用。tesseract --list-langs 可确认可用语种。若 PDF 无可用后端，仍会保存问题与已识别来源，接管时按真实页图或可核验的源文件处理。
+
+## Harbor 入口
+
+先读 /input/task.md 和 /input/case.json，确认要翻译的实际材料、版本和范围。运行以下解析命令并查输出索引。
+
+~~~sh
+python3 /skills/weekly-skill/scripts/parse_source_pro.py \
+  --case-json /input/case.json --work-dir /app/work
 ~~~
 
-## 本地调用
+按 SKILL.md 制作与复核译稿。按任务的所有原字段及 case_id 写入 /app/output/result.json，连同实际可编辑成果保存到 /app/output。全部核实后由 Agent 显式确认 success。任何未译或不能核实的部分都要有位置和原因。最后一次保存后执行以下核验命令。
 
-用 CLI 覆写路径可测试同样的案例契约。相对材料路径以 --input-dir 为基准，默认采用案例文件目录。--task-md 默认是案例文件同目录的 task.md。--material 可多次指定本次实际要读的相对或绝对本地路径。--translation 可指定输出目录下的实际 Markdown 译稿，或使用译稿绝对路径。work 与 out 应分开。
-
-~~~bash
-python3 scripts/prepare_translation.py --case-json /tmp/demo/input/case.json \
-  --work-dir /tmp/demo/work --output-dir /tmp/demo/out --init-checkpoint
-python3 scripts/verify_translation.py --case-json /tmp/demo/input/case.json \
-  --work-dir /tmp/demo/work --output-dir /tmp/demo/out
+~~~sh
+python3 /skills/weekly-skill/scripts/verify_translation_pro.py \
+  --case-json /input/case.json --work-dir /app/work --output-dir /app/output
 ~~~
 
-单文件调用用 --input 替代 --case-json。此时 case_id 为材料文件主名，验证时用 --standalone 读取 source_units.json 中的 ID。独立模式显式传 --work-dir 和 --output-dir。完整的可运行输入、直写产物和验证命令见 [最小示例](examples/minimal_example.md)。
+## 本地 CLI
 
-| 输入 | 提取与定位 |
-|---|---|
-| PDF | 默认用 pdftotext 的阅读顺序，--pdf-layout 可保留视觉空白，便于人工看表或排版。物理页从 1 起，行号基于该页提取文本。--pages FIRST[-LAST] 限定物理页。 |
-| MD、TXT、TeX | UTF-8，支持 BOM。按空行、可见标题和围栏识别块，保留行号。TeX 源直接取文字与控制序列，可按源码核对公式和引用。 |
-| JSON | 依对象、数组顺序读非空标量，JSON Pointer 保留键与索引。对字段用途和是否在翻译范围内由 Agent 核实。 |
-| XML | 保留元素路径与可取得的 XML ID。文本段落保留内联文字，独立 MathML 或显示公式单元可带 XML 标记。需查原节点确认内联引用和图像。 |
+解析可用 --case-json 读取带材料声明的实例，也可用 --input FILE （或 --material FILE）直接指定一个或多个输入文件。case 相对路径以 case.json 所在目录为基准。使用相对调用且未传 --case-json 时会尝试当前目录的 case.json。传入 --input 时按当前工作目录解析显式路径，并覆盖案例材料选择。单文件独立运行取文件名 stem 作为 case_id。
 
-材料路径可由 materials、documents、files、attachments、input_artifacts 等字段给出。path、file、local_path 等显式路径与 CLI 选定路径要求精确存在。仅有文件展示名时可以在挂载中匹配唯一的同名文件，重名则报告歧义。无声明时扫描输入目录里的受支持文件，Agent 结合任务确认正文与附录的角色。远程 URL 只有已挂载的对应本地文件才可提取。
+~~~sh
+export PYTHONDONTWRITEBYTECODE=1
+python3 scripts/parse_source_pro.py --input input/paper.pdf --work-dir scratch \
+  --pages 2-4 --render-pages 3 --ocr --ocr-lang eng
+python3 scripts/verify_translation_pro.py --standalone --work-dir scratch --output-dir export
+~~~
 
-## 输出与验收
+--pages 和 --render-pages 接受单个物理页或含端点的范围。预览页可超出提取范围。--ocr 只处理选定范围内文字稀少的 PDF 页，默认语种 eng。核验使用 --case-json 读取实际契约，独立运行的 --standalone 从 outline 取案例标识。--translation 指定工作稿名，路径相对输出目录或为其中的绝对路径。默认寻找 bilingual_translation.md 及 glossary.json。
 
-| 位置 | 内容 |
-|---|---|
-| work/source_units.json | case_id、sources、units、issues、physical_page_scope、term_candidates。每个源的路径、字节数和 SHA-256 对应 source_id。每个单元有 anchor、source_text、保护标记及稳定的提取顺序。 |
-| out/result.json | 作者依据原始契约直接保存。检查点只有真实已知的元数据和待补原因。重跑准备会保留已有结果。 |
-| out/bilingual_translation.md | 可编辑双语稿。每单元使用二级标题和独立的三项字段行，按原文次序写。 |
-| out/glossary.json | 直接维护的术语表。顶层可用 entries 或数组，默认名用于术语检测。 |
-| work/verify_report.json | errors、warnings 和按准备索引计算的 coverage。退出 1 表示硬错误，退出 0 可以伴有待复核的科学警告。 |
+case.json 可用 materials 数组与 path、source_id 声明源文件。路径声明有缺失时，索引记录缺失位置；只有完全没有声明时才扫描输入目录里的受支持文件。解析退出 0 表示生成了可用单元，部分材料失败或低文字页仍可有问题项。退出 1 表示没有取得可用内容或发生无法开始的异常。每轮读取 outline 的 sources、issues 与范围；修改范围或重提后校对原译稿 ID。
 
-校验原始 output_contract 的字段名列表、直接字段映射、direct_fields、properties、required、allOf、items、type、enum、const、minItems 和 additionalProperties。判断布尔、整数和数字时使用 JSON 值类型。直接声明的 title、format 都可成为产物字段。根闭合时保留 Harbor 强制的五个字段，其他顶层键和嵌套键按契约检查。标准 JSON Schema 中 properties 的可选字段按 required 判定。additionalProperties 作用于声明它的那一层 Schema。若有脚本提示的其他契约关键字，应按案例要求人工核实后再确认状态。
+## 核验和交接
 
-支持以相对输出路径或真实绝对路径声明文件。常用字段有 artifacts、output_files、translation_path、glossary_path。检查输出 UTF-8 文本的字符、Markdown 围栏和指向本地文件的常见内链。验证只写工作目录的报告，结果状态由作者在核对完成后显式保存。译稿包含尚不可核实的范围时，在 result.json 写明状态、缺页或单元、理由和接管步骤。
+校验器的硬错误包含非法 JSON、重复键、case_id 错误、契约必填、类型、常量、枚举、minItems 和额外字段限制，以及失效的本地交付引用、乱码和 Markdown 围栏问题。在闭合的根对象中保留赛题强制的五个运行时字段。复杂 JSON Schema 关键字需依任务原契约继续核查。退出 1 时读取 errors 并处理。术语、覆盖、顺序、保护标记、页码及限定的词面警告仍退出 0，逐条核源后再确认状态。文章有多种合理译法时，在 change_records 保留修改理由。
 
-## 使用范围与维护
+明确低文字量页面的实际情况。OCR 可能误读上下标、引号、负号、小数点与希腊字母。复杂三栏、侧栏、通栏标题、合并单元格、旋转页和页内图像公式需要回看原页。Poppler 的规则候选依赖表题与相邻对齐行，需验收表格边界；PDF 的段落号是此布局中的定位编号。XML 路径与 ID、JSON Pointer 和文本行号用于定位对应结构。原 PDF 与人工范围清单始终作为复核依据。
 
-PDF 文字层可能有粘连、断行、页眉、脚注和跨栏顺序问题。准备脚本以物理页和可读块建立索引，靠原页确认语义段落和阅读顺序。pdftotext 缺失时会记录 pdftotext_unavailable，空页记录 pdf_page_no_text。视觉核对或 OCR 由 Agent 根据现场工具处理，记录页、来源和置信不足的字符。后续增补使用同一轮提取的单元 ID，重切分后重新确认全部对照关系。
-
-保护标记检查适合找明显丢失，术语检查适合找词面漂移。术语候选来自英文词频，任何语种的锁定项都由 Agent 读原文确定。单位缩写的等价翻译、上下标、语序、替代引用方式和限定关系须逐句核验。同一装载材料、页范围、提取工具版本和模式下才可比较单元 ID。更新脚本时复跑正向、契约异常及警告路径，记录原始输入类型和版本，使用 [复核表](references/translation_rubric_and_failure_modes.md) 采集对照数据。
-
-- Version note: `v2.0.1` — clean re-package after upstream Harbor evaluation infrastructure error.
+词面核验擅长定位需要复查的位置。语法作用域、跨栏语义连续性、词义和同一数值绑定哪一组别，由 Agent 逐句核实。维护布局或 token 规则时，先运行虚构端到端示例，再按协议加入受影响版面和错误变体，记录误报与漏检。[最小示例](examples/minimal_example.md) · [翻译审校手册](references/translation_rubric_and_patterns.md)

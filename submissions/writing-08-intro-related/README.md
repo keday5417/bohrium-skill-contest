@@ -1,42 +1,46 @@
-# academic-intro-related-writer v1.5
+# W08｜引言与相关工作写作 v3.0
 
-从科研材料起草或核对引言、分组相关工作、研究空白和贡献。两条命令处理文件索引与最终检查，Agent 依据材料直接写正文。将 Skill 目录作为整体安装，Harbor 挂载点为 `/skills/weekly-skill`。
+用案例材料起草、改写和核查论文引言与相关工作。写作者从实际约束建立研究问题，按可比较的轴组织文献，从原文推导范围明确的空白，再逐条对齐贡献和证据。支持中文、英文和双语稿，以及 Markdown、LaTeX 与合同指定的结构化结果。
 
-| 资源 | 用途 |
-| --- | --- |
-| [SKILL.md](SKILL.md) | Agent 入口和运行流程 |
-| [inspect_sources.py](scripts/inspect_sources.py) | 读取真实输入、记录指纹、定位文献候选和图表，按需预存检查点 |
-| [verify_intro_related.py](scripts/verify_intro_related.py) | 检查结果合同、文件、编码、围栏并报告写作提示 |
-| [清单和模板](references/rubric_and_templates.md) | 相关工作覆盖、空白推导、贡献与证据核对 |
-| [最小示例](examples/minimal_example.md) | 示意输入、可编辑输出和结果接口 |
+## 环境与文件
+
+- Python 3.9+。文本索引、结构校验和 JSON 报告使用标准库，两个 CLI 脚本需放在同一目录。
+- PDF 文本优先试用已安装的 PyMuPDF（`fitz`），随后试用 pdfplumber 和 Poppler `pdftotext`。若某后端页面空白或有乱码，记录各次尝试并保留可读页较多的一版。可选依赖和渲染、OCR 工具按当前环境或 Harbor 资源清单选择。
+- [SKILL.md](SKILL.md) 是 Agent 写作入口。[写作决策与复核模板](references/intro_rubric_and_patterns.md) 包含比较与证据表。[自评方案](references/self_eval_benchmark.md) 描述复核和公平对照。[最小示例](examples/minimal_example.md) 可在本地独立运行。
+
+## Harbor 调用
+
+读 `/input/task.md` 与 `/input/case.json` 的 `output_contract`，进入工作目录后抽取候选线索。
+
+```sh
+cd /app/work
+python3 /skills/weekly-skill/scripts/extract_lit_pro.py
+```
+
+查看 `/app/work/lit_digest.md` 与 `/app/work/source_index.json`。任务或案例明确指名的材料按实际路径定位，无明确路径时在输入目录递归发现支持的文件类型。索引包括路径、字节数、SHA-256、书目候选、引文、章节及图表/实验锚点，以及方法、数据、指标、局限和实验的原文片段。PDF 附有按物理页分隔的文本。摘要和索引是复查材料的入口，正式陈述应回到原文、实验或设计底稿。
+
+写作者按合同在 `/app/output` 保存 `result.json` 与可编辑稿，包括 `case_id`、`status`、`sources`、`uncertainty`、`change_records` 及原合同业务字段。路径或内联文稿按任务要求提交。编辑后运行门禁，可加 `--manuscript 文件路径` 显式校验文稿。
+
+```sh
+python3 /skills/weekly-skill/scripts/verify_intro_pro.py
+```
 
 ## 独立 CLI
 
-将 `SKILL_DIR` 设为本目录绝对路径，将 `CASE_ROOT` 设为独立运行目录，放置实际 `input/case.json`、`input/task.md` 和材料。竞赛本地测试把整个运行目录放在 `/tmp/` 并设置 `PYTHONDONTWRITEBYTECODE=1`。
+设置 `SKILL_DIR` 和 `CASE_ROOT` 为绝对路径。目录下按示例准备 `input/case.json`、`input/task.md` 和材料，稿件由写作者写入 `output/`。双脚本通过 `--work-dir` 接受独立工作目录，拒绝运行时 `/input` 和 `/app/output` 及其子目录。
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL_DIR/scripts/inspect_sources.py" \
-  --case-json "$CASE_ROOT/input/case.json" --task-md "$CASE_ROOT/input/task.md" \
-  --input-dir "$CASE_ROOT/input" --work-dir "$CASE_ROOT/work" --output-dir "$CASE_ROOT/output" \
-  --init-checkpoint
+export PYTHONDONTWRITEBYTECODE=1
+python3 "$SKILL_DIR/scripts/extract_lit_pro.py" --case-json "$CASE_ROOT/input/case.json" \
+  --task-md "$CASE_ROOT/input/task.md" --input-dir "$CASE_ROOT/input" --work-dir "$CASE_ROOT/work"
+python3 "$SKILL_DIR/scripts/verify_intro_pro.py" --case-json "$CASE_ROOT/input/case.json" \
+  --work-dir "$CASE_ROOT/work" --output-dir "$CASE_ROOT/output"
 ```
 
-读原文后写 `output/intro_related.md`（或指定文件）和 `output/result.json`。填入案例合同字段，保留同一 `case_id`，标明运行状态以及每条重要主张的证据。覆盖矩阵和贡献表可另存可编辑文件。最后运行：
+## 如何读报告
 
-```sh
-PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL_DIR/scripts/verify_intro_related.py" \
-  --case-json "$CASE_ROOT/input/case.json" --work-dir "$CASE_ROOT/work" \
-  --output-dir "$CASE_ROOT/output" --manuscript intro_related.md
-```
-
-`--manuscript` 可省略。正文或附表用 `artifacts`、`manuscript_path` 或案例指定文件字段声明。路径相对输出目录或位于其中的绝对路径；同一文件描述器中真实 `path` 优先于展示名。先保存全部产物再运行门禁。输入更新时重新索引。
-
-## 接口与边界
-
-- 标准库 Python 3.9+。可选 Poppler `pdftotext`，检查 PATH 中是否可用。扫描件、加密 PDF、空文本和抽取错误在索引中留记录，需回看原页或经环境可用的 OCR 复查。
-- 输入索引涵盖 `.md`、`.txt`、`.json`、`.bib`、`.tex`、`.csv`、`.pdf`。先解析明确的案例路径，其次查找任务提及的 `/input/` 路径；无声明时发现输入树内的支持文件。路径相对于输入根目录，CLI 模式将 `/input/` 前缀映射到实际输入根。显式缺档单独报告。只读输入树内真实文件。若目录发现模式列出额外材料，Agent 依据任务范围选用。
-- `work/source_index.json` 用路径派生的 `source_id` 标识文件，用 SHA-256 和字节数区分内容版本。记录元数据、引用和图表候选，PDF 抽取副本以 `S-….pdf.txt` 保存于 work。明确的 JSON 元数据含 JSON Pointer，文本与 BibTeX 含行定位，PDF 含物理页及抽取行。BibTeX 宏与深层嵌套、跨行引文、非标准元数据、纯图像页面或公式需要人工回读。文献版本归类和引用键检查采用候选信号。
-- `--init-checkpoint` 只在 `result.json` 尚不存在时创建 `partial` 检查点。此时必填业务字段可能还缺失，待写稿后补齐。保留已写结果支持重复检查。
-- 合同支持直接字段映射、字段名列表、`direct_fields`、`properties`、`required`、`allOf`，以及嵌套 `items`、`minItems`、`maxItems`、`minLength`、`type`、`const`、`enum` 和 `additionalProperties: false`。使用 `direct_fields` 或 `properties` 可无歧义地声明 `title`、`format` 等字段；裸字段映射也保留这些名称。关闭的对象按该层声明检查额外字段。根层仍保留 Harbor 必要的运行字段；仅当这些字段被合同明确声明时才参与业务模式的闭合检查。自定义 Schema 特性需对照原始合同复核。
-- `work/verify_report.json` 的 `errors` 表示阻塞性问题（退出 1），`warnings` 表示待复查提示（无错误时退出 0），报告不可写时退出 2。未知键提示以源索引中的词项与显式 LaTeX、Pandoc 引用为主，数字编号或作者年份由 Agent 逐条反查。校验可覆盖中文和英文常见节名，并支持按案例采用其它语言或节名。
-- 脚本校验是可复现的机械检查。学术准确性、来源支持、范围适配、Office/图示渲染质量和参考文献最终版式根据真实材料和目标刊物复核。没有安装步骤或第三方 Python 依赖。维护时在临时运行目录复查代表性合同形态、缺档、类型边界、编码和引用告警。
+- 抽取脚本在工作目录写 `source_index.json`、`lit_digest.md` 与 PDF 文本。语料路径或解析异常见 `issues`。按原件复核版本、PDF 页、图表及任何不确定数字。扫描件、复杂多栏、图像表格、嵌入字体和特殊 BibTeX 宏可能需要人工核对。文本结构支持常用 Markdown/LaTeX、BibTeX、JSON、CSV/TSV 与笔记、日志等 UTF-8 文本。
+- 校验报告为 `verify_report.json`。结构通过时 `status="success"` 且退出 0。无效 JSON、原案例标识或字段丢失、已声明关键类型或常量不符、显式产物失踪、严重文本或环境损坏使门禁退出 1。命令参数错误或不能写报告时退出 2。
+- `warnings[]` 是非阻断审稿线索。主要覆盖未知引文键、四部分和证据矩阵、空白、贡献对照、人工作业及常见空泛开场。提示可能与论文体例、任务范围或术语不同，复核者以材料与任务为准。
+- 合同门禁识别顶层 JSON Schema 的 `properties`/`required`、字段列表、字段映射及常见 `schema`/`fields` 包装。显式产物可以用 `--manuscript`、输出文件列表、稿件路径、带 `path` 的产物对象或声明为文件路径的合同字段标识。领域扩展字段可以随案交付。高级 schema 约束、引用语义和完整 LaTeX 编译由写作者按原合同与实际工具复核。
+- 报告状态对应技术检查。写作者依据任务实际完成度与证据状态填写 `result.json` 的运行状态。局部修订、数据待补与工具失败按具体影响记录在稿件或 `uncertainty` 中。

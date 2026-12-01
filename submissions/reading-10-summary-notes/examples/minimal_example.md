@@ -1,141 +1,160 @@
 # ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER
 
-本例的传感器研究与数据均为虚构。以下命令从 Skill 根目录运行，可为 `TMPDIR` 指定已存在的测试目录。样例走带案例契约的 CLI。模拟材料的段落本身提供所有支撑据点，行号从 1 开始。
+本例用虚构的传感器研究演示本地 CLI、原文章节回链、五问卡片、可编辑产物和最终门禁。命令从 Skill 根目录运行。自行设定已存在的测试父目录，或使用系统临时目录。
+
+## 1. 创建示例输入并解析
 
 ```sh
 export PYTHONDONTWRITEBYTECODE=1
-DEMO_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/r10-example.XXXXXX")
+DEMO_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/notes-demo.XXXXXX")
 mkdir -p "$DEMO_ROOT/input" "$DEMO_ROOT/work" "$DEMO_ROOT/output"
 cat > "$DEMO_ROOT/input/paper.md" <<'PAPER'
-柜门光敏计数试验，虚构教学原稿。
+柜门光敏计数试验（虚构教学原稿）
 
 ## 1. 研究背景
 
-输入是逐秒照度。原有固定阈值在侧光变化时误报开门，增加人工复查。
+输入是逐秒照度。固定阈值在侧光移动时可能把光变当成开门，误报增加人工复查。
 
-## 2. 试验流程
+## 2. 试验方法
 
-两种方法沿用同一光敏传感器。滑动窗口连续两次均超过阈值才记为一次开门。
+两种方法使用同一传感器。视窗法要求连续两秒超阈，固定阈值法只需一秒。
 
-### 2.1 对照与指标
+### 2.1 录像与评价
 
-使用教具柜的八段录像，逐段人工标注。固定阈值为基线。每段只计是否出现误报。
+使用八段有人工标签的录像，同一固定侧光组的八段均用两种方法处理。每段按是否出现过误报计数。
 
-## 3. 观察结果
+## 3. 结果与讨论
 
-侧光固定时，滑动窗口在 8 段中误报 1 段，固定阈值误报 3 段。
-表 1：侧光移动分组两种方法均误报，但未列分组样本数。
+固定侧光对照的误报为视窗法 1/8 段，固定阈值法 3/8 段。
+表 1：移动侧光对照中两种方案都出现过误报，小组样本量未列出。
 
-作者指出实验仅覆盖一扇柜门。计算预算与重复次数未报告。
+作者指出实验只覆盖一扇柜门。文稿未提供计算预算、测量重复或误差区间。
 PAPER
 cat > "$DEMO_ROOT/input/task.md" <<'TASK'
-按原节顺序整理虚构论文的可编辑笔记，保留关键证据和限制。
+按原节写可编辑笔记，记录固定侧光的误报比较，以及外推限制和待核查问题。
 TASK
 cat > "$DEMO_ROOT/input/case.json" <<'CASE'
 {
-  "case_id": "illustrative-cabinet",
+  "case_id": "illustrative-light-study",
   "materials": [{"source_id": "S1", "path": "paper.md"}],
   "output_contract": {
-    "type": "object",
-    "required": ["main_findings", "artifacts"],
-    "properties": {
+    "direct_fields": {
+      "title": {"type": "string"},
+      "format": {"const": "structured-notes"},
       "main_findings": {
         "type": "array",
         "minItems": 1,
-        "items": {"type": "object", "required": ["claim", "anchor"]}
+        "items": {
+          "type": "object",
+          "required": ["claim", "anchor"],
+          "properties": {"claim": {"type": "string"}, "anchor": {"type": "string"}},
+          "additionalProperties": false
+        }
       },
-      "artifacts": {
-        "type": "object",
-        "required": ["structured_notes"],
-        "properties": {"structured_notes": {"type": "string"}},
-        "additionalProperties": false
-      }
+      "artifacts": {"type": "object", "required": ["structured_notes"]}
     }
   }
 }
 CASE
-python3 scripts/extract_paper_skeleton.py \
-  --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work" \
-  --out-dir "$DEMO_ROOT/output" --init-checkpoint
+python3 scripts/parse_paper_pro.py --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work"
 ```
 
-查看 `work/paper_skeleton.json` 和原文后直接写下编辑稿。该稿用原节名即可配对骨架，小节仍在父节之后。
+解析后打开 `work/clean_paper.md`、`work/paper_outline.json` 和原文。示例中的候选节顺序为「1. 研究背景 → 2. 试验方法 → 2.1 录像与评价 → 3. 结果与讨论」。`S1` 绑定实际样本。Markdown 定位使用原文行号，阅读副本顶部有额外来源标题。下方文稿示范了如何从材料得出完整交付。
+
+## 2. 写笔记并核对关键主张
 
 ```sh
 cat > "$DEMO_ROOT/output/structured_notes.md" <<'NOTES'
-# 柜门光敏计数试验（虚构教学示例）
+# 柜门光敏计数试验（虚构）
 
-范围为教学原稿全文，来源 S1，稿本身份为虚构教学原稿。
+范围为教学原稿全文 [S1 L1–20]。
 
 ## 章节笔记
 
-### 1. 研究背景
+### 1. 研究背景 <!-- section: S1:s001 -->
 
-- observed_fact：固定阈值在侧光变化时产生误报，增加人工复查。[S1 L5]
-- 该故障引出后续滑动窗口的比较。
+研究问题是逐秒照度中的侧光变化可能触发开门误报，误报增加人工复查。后续比较考察连续触发判定。[S1 L5]
 
-### 2. 试验流程
+### 2. 试验方法 <!-- section: S1:s002 -->
 
-- observed_fact：两种方案保留同一传感器，窗口方案要求两次均超过阈值。[S1 L9]
-- 本节给出比较中的改动，下一小节定义评价单位。
+沿用同一传感器。核心改动是将单秒超阈改为连续两秒超阈。两种判定的评价单位见 §2.1。[S1 L9]
 
-#### 2.1 对照与指标
+#### 2.1 录像与评价 <!-- section: S1:s003 -->
 
-- observed_fact：对八段教具录像做人工标注。每段按出现或未出现误报计数，固定阈值作基线。[S1 L13]
+对人工标注的录像按段评价。每段即使出现多次误报，也只落入“出现过误报”一类。固定侧光下两种方案处理同一组八段录像，为结果提供相同输入。[S1 L13]
 
-### 3. 观察结果
+### 3. 结果与讨论 <!-- section: S1:s004 -->
 
-- observed_fact：侧光固定时，窗口与基线分别有 1/8 和 3/8 段发生误报。[S1 L17]
-- observed_fact：侧光移动分组两种方法均误报，表 1 缺分组样本数，分组误报率无法判断。[S1 L18]
-- 推断的范围限于已报告的单柜门条件。[S1 L17–20]
+固定侧光对照的误报计数由 3/8 段降至 1/8 段。表 1 的移动侧光组仍有误报且缺分母，不能复算误报率。研究仅涉及一扇柜门，重复和误差区间均未报告。[S1 L17–20]
 
 ## 五问论文卡片
 
-1. 研究问题为如何减少逐秒照度触发的开门误报及人工复查。[S1 L5]
-2. 已有方法采用固定阈值，侧光变化会触发误报。[S1 L5]
-3. 核心改动为在同一传感器上增加两次连续超阈判定。[S1 L9]
-4. 关键实验使用教具柜八段标注录像，以每段是否误报为单位，误报段数越少越好。侧光固定时窗口 1/8、基线 3/8，侧光移动时两者均误报，计算预算和重复次数未报告。[S1 L13] [S1 L17–20]
-5. 限制和待核查问题如下。
-   - author_acknowledged / observed_fact：仅覆盖一扇柜门。[S1 L20]
-   - reader_observed / observed_fact：表 1 缺分组分母，侧光移动时的误报率无法计算。[S1 L18]
-   - unverified_hypothesis / unverified_or_missing：在不同材质柜门上是否仍减轻误报，需要追加对照。[S1 L20]
-   - open_verification_questions：取得表 1 的分组录像清单与人工标注，核对侧光移动组的样本数和重测结果。[S1 L18–20]
+1. **研究问题。** 光变会被当成开门事件，从而增加复查。[S1 L5]
+2. **已有方法。** 单秒超阈足以报开门，因此侧光变化可能触发误报。[S1 L5] [S1 L9]
+3. **核心改动。** 同一传感器增加连续两秒超阈判定。[S1 L9]
+4. **关键证据与定量比较。** 固定侧光组使用相同的八段人工标注录像，每段只计是否误报。硬件仅报告沿用同一传感器，运行预算、重复与误差区间未报告。[S1 L9] [S1 L13] [S1 L17–20]
+5. **限制。** 原文与审计范围见下。
+
+| 条件与分析单位 | 指标与方向 | 固定阈值 | 视窗法 | 同口径差及边界 | 定位 |
+| --- | --- | --- | --- | --- | --- |
+| 固定侧光，8 段标注录像 | 有误报的段比例，越低越好 | 3/8 | 1/8 | inference：12.5% − 37.5% = −25 个百分点 | [S1 L13] [S1 L17] |
+| 移动侧光，分母未列 | 是否出现过误报 | 有 | 有 | observed_fact：两者均有误报。unverified_or_missing：误报率及差值无法复算 | [S1 L18] |
+
+- author_acknowledged / observed_fact：实验只覆盖一扇柜门。[S1 L20]
+- reader_observed / observed_fact：表 1 没有移动侧光的分组样本量，支持范围只到“出现过误报”。[S1 L18]
+- unverified_hypothesis / unverified_or_missing：换材质可能改变两种方案的误报差，需要同样的标注和工况对照。[S1 L9] [S1 L20]
+- open_verification_questions：取得表 1 移动侧光组的逐段标签和两组报警记录，以各组有误报段数除以实际组大小，检查两种方案有无可比较的差异。[S1 L18]
 
 ## 可检索知识点
 
-| 规范词 | 原文别名 | 定义与条件 | 证据 |
-| --- | --- | --- | --- |
-| 每段误报 | 是否出现误报 | 录像级二元指示，单段只计一次 | [S1 L13] |
-| 连续超阈判定 | 滑动窗口 | 两次均过阈值才记录开门，沿用同一传感器 | [S1 L9] |
+| canonical_term | aliases | category | definition_or_finding | applicable_conditions | exact_anchor |
+| --- | --- | --- | --- | --- | --- |
+| 录像级误报 | 是否出现过误报 | 指标 | 每段按有或无误报计一次 | 人工标注录像，固定侧光分母 8 | [S1 L13] |
+| 连续两秒超阈 | 视窗法 | 方法 | 连续两秒过阈才报开门 | 采用同一光敏传感器 | [S1 L9] |
 NOTES
 ```
 
-核对原文与笔记后，直接更新并写出 `result.json`。下面的演示保存最终文件时从检查点保留实际来源指纹，再补充真实的示例结果与 `success`。
+## 3. 保存正式形状的示意结果并运行门禁
+
+示例的成功状态表示这项示意任务已经完成。“计算预算未报告”在可核对的缺失项中保留。Agent 在真实案例中按实际契约调整字段、结构和状态。
 
 ```sh
-python3 - "$DEMO_ROOT/output/result.json" <<'PY'
+python3 - "$DEMO_ROOT" <<'PY'
 import json
 from pathlib import Path
 import sys
 
-path = Path(sys.argv[1])
-result = json.loads(path.read_text(encoding="utf-8"))
-result["sources"][0]["publication_identity"] = "illustrative teaching note"
-result.update(
-    status="success",
-    main_findings=[{
-        "claim": "侧光固定时窗口组与基线组分别有 1/8 和 3/8 段发生误报。",
-        "anchor": "[S1 L17]",
+root = Path(sys.argv[1])
+outline = json.loads((root / "work/paper_outline.json").read_text(encoding="utf-8"))
+source = outline["sources"][0]
+result = {
+    "case_id": "illustrative-light-study",
+    "status": "success",
+    "title": "柜门光敏计数试验（虚构）",
+    "format": "structured-notes",
+    "sources": [{
+        "source_id": source["source_id"],
+        "sha256": source["sha256"],
+        "bytes": source["bytes"],
+        "identity": "虚构教学原稿",
     }],
-    artifacts={"structured_notes": "structured_notes.md"},
-    uncertainty=["表 1 的侧光移动分组缺少分母，详见 [S1 L18]。"],
-    change_records=["按原始节与子节排列笔记，核对比较口径及限制来源。"],
+    "main_findings": [{
+        "claim": "固定侧光组中视窗法有误报的段为 1/8，固定阈值法为 3/8。",
+        "anchor": "[S1 L13] [S1 L17]",
+    }],
+    "artifacts": {"structured_notes": "structured_notes.md"},
+    "uncertainty": [
+        "移动侧光对照缺分母 [S1 L18]。",
+        "计算预算、重复和误差区间未报告 [S1 L20]。",
+    ],
+    "change_records": ["按原文章节核过顺序和行号，复算固定侧光的百分点差。"],
+}
+(root / "output/result.json").write_text(
+    json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
 )
-path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 PY
-python3 scripts/verify_notes.py \
-  --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work" --out-dir "$DEMO_ROOT/output"
+python3 scripts/verify_notes_pro.py \
+  --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work" --output-dir "$DEMO_ROOT/output"
 ```
 
-示意核验结果为 `{"ok": true, "errors": [], "warnings": []}`。报告保存至 `work/verify_report.json`。
-找不到 `structured_notes.md`、把必填数组改成空数组或破坏围栏都会收到硬错误。把章节顺序改乱会收到复查提示。
+示意输出为 `{"ok": true, "errors": [], "warnings": []}`，报告在 `work/verify_report.json`。把 `main_findings` 复制成空数组可检查 `minItems` 门禁。复现实验时请在隔离工作区保留示例输入及过程日志以便核对。

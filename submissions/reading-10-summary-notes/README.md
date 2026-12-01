@@ -1,72 +1,79 @@
-# 文献总结与结构化笔记 v2.0
+# 文献总结与结构化笔记 v3.0
 
-这个 Skill 把论文按原节顺序整理成可编辑 Markdown，配套五问卡片、三类限制、可检索术语和精确证据。一个脚本读取实际论文并给出定位，另一个检查两份已经保存的交付文件。阅读 Agent 负责论文理解、证据核对与状态定稿。
+给定论文及实际阅读任务，本 Skill 生成与原文章节对齐的可编辑 Markdown、可比较的五问卡片、证据定位和可检索知识点。使用 [SKILL.md](SKILL.md) 作为 Agent 入口。[精读范式](references/deep_reading_rubric_and_patterns.md) 提供分学科复核方法，[本地自测](references/self_eval_benchmark.md) 给出可复现的比较协议。
 
-## 开始使用
+## 设计与使用增益
 
-使用 Python 3.9 或更新版本，两个脚本只使用标准库。PDF 文本索引可使用 Poppler 的 `pdftotext`。无工具或无文本页时，索引保存事实诊断，可以在有条件时查看页面图像或使用运行环境提供的 OCR。
-Harbor 从 `/skills/weekly-skill` 加载，按 [SKILL.md](SKILL.md) 的四步执行。独立模式可从 Skill 目录运行。以下命令中的目录应由调用者选为可写位置，示例用独立目录：
+直接给 Agent 原始 PDF 时，跨栏对象和双列错序会打断论证，表格的单元归属也很容易丢失。坐标解析先生成物理页内的阅读顺序，尽可能恢复有明确网格和单元边界的表。逐节候选支持按证据定位阅读范围，减少反复找页和手工拼接。五问卡片把同口径的数值、负结果、误差、基线和条件保留在一行，便于审阅时复算。三层限制让作者原话、可证实的缺口和假设分别可追溯。标准化知识点可直接按术语、别名或条件搜索。
+
+这些是可检验的增益机制。实际质量和效率可用同材料、同解析方式、同预算的配对阅读测量。解析器保障定位和布局的机械处理，科学比较、证据充分性与笔记写作由读取原页的 Agent 负责。
+
+## 运行环境与探测顺序
+
+| 依赖 | 使用点 | 能力与降级 |
+| --- | --- | --- |
+| Python 3.9+ | 两个脚本 | 标准库读取结构化文件、计算指纹、检查契约。支持具有 `O_NOFOLLOW` 的 POSIX 环境。 |
+| PyMuPDF（`fitz`） | 第一 PDF 后端 | 由文本行、边界框和字体提供版面/标题线索。带 `Page.find_tables` 的版本可抽取表格。 |
+| pdfplumber | 第二 PDF 后端 | 按词坐标形成有位置的文本行。用 `find_tables` 提取可辨认的表格网格。 |
+| Poppler `pdftotext` | 第三 PDF 后端 | 优先用 `-bbox-layout` 提供物理坐标，旧环境可用 `-layout` 的横向空白重建栏序。 |
+| Poppler `pdfinfo` | 辅助页数核对 | Poppler 后端比较 PDF 信息与抽取页数。缺少该工具时仍可读取物理页。 |
+| Poppler `pdftoppm` | 渲染及 OCR | 150 DPI PNG 从标准输出流向调用者或 OCR。 |
+| Tesseract 与语言包 | 可选 `--ocr` | 对低文本页识别，默认英文 `eng`。OCR 结果需对照原页检查。 |
+
+Harbor 按运行时环境逐级探测。某个可选 Python 包或系统工具不可用时，诊断记录在 outline 中。本地可在自己的虚拟环境安装适合当前解释器的 PyMuPDF 或 pdfplumber 发行版，例如 `python3 -m pip install PyMuPDF pdfplumber`。用系统包管理器安装 Poppler 与 Tesseract，从退出信息和 `paper_outline.json` 核对实际选中的后端。版本和设备随环境记录。脚本运行时无需安装依赖或联网。
+
+## Harbor 调用
+
+实际 Skill 安装在 `/skills/weekly-skill`。先读任务与案例，按 [SKILL.md](SKILL.md) 组织阅读与交付。
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 scripts/extract_paper_skeleton.py \
-  --input /path/to/paper.md --case-id local-reading \
-  --work-dir /path/to/run/work --out-dir /path/to/run/output --init-checkpoint
-# 读取原文，写 structured_notes.md，并按内容核验进度更新 result.json。
-PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify_notes.py \
-  --work-dir /path/to/run/work --out-dir /path/to/run/output
+cd /app/work
+python3 /skills/weekly-skill/scripts/parse_paper_pro.py --case-json /input/case.json --work-dir /app/work
 ```
 
-[最小示例](examples/minimal_example.md) 包含完整材料、案例契约、直接成稿和核验命令。
-本地带契约运行时传 `--case-json /path/to/input/case.json`，省略 `--task-md` 时读取案例文件同目录的 `task.md`。
-独立模式的合适用途是自选材料精读和格式调试。需要验证案例字段时，使用原始案例文件执行脚本。
+阅读中按需查原材料；以实际文件、案例和任务为准。 Agent 将可编辑笔记与结果落到 `/app/output`，送审前运行以下命令。
 
-## 命令参数
+```sh
+python3 /skills/weekly-skill/scripts/verify_notes_pro.py --case-json /input/case.json --work-dir /app/work --output-dir /app/output
+```
 
-| 参数 | 提取 | 校验 | 缺省行为 |
-| --- | --- | --- | --- |
-| `--case-json PATH` | ✓ | ✓ | Harbor 用 `/input/case.json`。校验可复用骨架记录的原始案例路径 |
-| `--task-md PATH` | ✓ | | 同目录 `task.md`。独立模式可选 |
-| `--input PATH` | ✓ | | 可重复指定精确材料路径。相对路径从当前目录解析 |
-| `--case-id ID` | ✓ | | 仅在独立模式采用，缺省为 `local-input` |
-| `--work-dir DIR` | ✓ | ✓ | `/app/work` |
-| `--out-dir DIR` | ✓ | ✓ | `/app/output` |
-| `--init-checkpoint` | ✓ | | 尚无结果文件时写含来源清单的 `partial` |
-| `--notes PATH` | | ✓ | `structured_notes.md`。相对路径从输出目录解析，绝对路径也须位于输出目录内 |
+## 独立 CLI
 
-不用 `--input` 时优先按 case 中明示的材料路径定位，案例内的相对路径从 `case.json` 所在目录解析。本地 `file:` URI 也可作为定位。
-材料对象同时提供 `path` 和 `filename` 时使用 `path`。明示路径缺失时记录诊断，只有案例没有任何材料定位时才扫描输入目录。
-若材料清单使用未被脚本识别的形状，由 Agent 核对真实挂载，再逐个传 `--input`。可同时提供 `--case-json` 保留原契约。
+以下命令假设当前目录是 Skill 根，`DEMO_ROOT` 是调用者已创建的工作根。实际输入放在 `input/`，输出放在 `output/`。
 
-## 读写文件
+```sh
+export PYTHONDONTWRITEBYTECODE=1
+python3 scripts/parse_paper_pro.py --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work"
+python3 scripts/parse_paper_pro.py --input "$DEMO_ROOT/input/paper.pdf" --pages 1,4-6 --work-dir "$DEMO_ROOT/selected"
+mkdir -p "$DEMO_ROOT/work/pages"
+python3 scripts/parse_paper_pro.py --input "$DEMO_ROOT/input/paper.pdf" --render-pages 4 > "$DEMO_ROOT/work/pages/p4.png"
+python3 scripts/parse_paper_pro.py --input "$DEMO_ROOT/input/paper.pdf" --pages 4 --ocr --ocr-lang eng --work-dir "$DEMO_ROOT/ocr"
+python3 scripts/verify_notes_pro.py --case-json "$DEMO_ROOT/input/case.json" --work-dir "$DEMO_ROOT/work" --output-dir "$DEMO_ROOT/output"
+```
 
-| 文件 | 用途 |
+- `--input` 可重复读取精确文件或递归扫描显式目录，并替换案例中的材料清单。CLI 路径相对于当前目录，案例路径相对于该 `case.json` 所在目录。显式路径缺失时记录 `MATERIAL_UNAVAILABLE`。
+- `--input` 可用于独立阅读。要校验正式形状，应提供真实案例及其 ID 和契约。无材料声明的案例会按支持扩展名扫描案例目录，使用者应核对来源清单。
+- `--pages` 以物理页为单位，允许逗号和闭区间。解析会重写工作副本，补读宜使用单独工作目录。
+- `--render-pages N` 仅发送单张 PNG 到标准输出。`--render-pages 1,2` 发送以页码为键的 base64 PNG JSON。由调用者选择是否落盘。OCR 用内存中的页图。解析器写入的文件是 `clean_paper.md` 与 `paper_outline.json`。
+- `--notes` 可指定输出目录内的实际笔记位置。默认查找 `structured_notes.md`，其次从声明的 Markdown 产物中选择。文件名有歧义时显式传入。
+
+## 文件与锚点
+
+| 文件 | 内容 |
 | --- | --- |
-| `work/paper_skeleton.json` | 原始来源指纹与身份线索、逐篇章节及父节、段落、图表和数字候选、抽取诊断 |
-| `output/structured_notes.md` | 最终可编辑正文，按原节顺序写笔记、五问卡片、待核查问题与知识点 |
-| `output/result.json` | 保留真正的 `case_id`、状态、来源、证据、实际产物路径与契约字段 |
-| `work/verify_report.json` | `ok`、`errors` 和 `warnings`，每次核验重新生成 |
+| `work/clean_paper.md` | 可阅读的真实文本，PDF 按来源与 `[p.N]` 分页，并用 `¶N` 标记抽取块。标准 Markdown 来源保留正文与围栏。 |
+| `work/paper_outline.json` | `case_id`、实际路径、`sources[]` 和 `issues[]`。每篇含指纹、章节候选、题注、稿本线索，PDF 还记录后端、物理总页、低文本页、OCR 和选页情况。 |
+| `output/structured_notes.md` | Agent 按范围撰写的可编辑章节笔记及对照。 |
+| `output/result.json` | 原始 `case_id`、实际契约字段、状态、来源、缺口和修改记录。 |
+| `work/verify_report.json` | `ok`、`errors[]` 和 `warnings[]`。退出 1 表示硬错误或无法写报告。 |
 
-骨架按篇提供 `sections`、`paragraphs` 和 `clues`。章节条目包含 `id`、`title`、`level`、`parent_id` 与 `anchor`。段落带 `section_id`，位于首节之前的材料可为 `null`。PDF 的 `page_count` 来自保留换页符的抽取结果，段落位置在每页从 1 起计数。候选数字为便于查找保留的原始词元，需回原版确认语义、单位及分母。指纹来自实际读到的文件字节。
-`identity_hints` 只给出前部文本中的 DOI 或 arXiv 线索。最终稿本身份须查题名页、出版标记、日期和版本说明。
+PDF 物理页以 1 起算，阅读副本抽取块编号是本次解析定位。引用时可同时保存文章节名、表格行列或短引文。Markdown、TXT、TeX 引用原始行号，JSON 用标准 JSON Pointer，XML/JATS 优先用已有 ID，否则用元素路径。原文印刷页码另记。多稿本或多材料各自使用来源 ID。
 
-## 支持格式及限制
+## 边界与维护
 
-| 格式 | 可用定位 | 精读时复核 |
-| --- | --- | --- |
-| PDF | 物理页、页内段落与原图表编号 | 图表、公式、OCR、跨栏、页脚或未编号标题 |
-| Markdown | ATX 标题层级、段落行与题注行 | 非 ATX 标题、任务范围、引用与围栏 |
-| TXT | 行号、常见标题或编号标题 | 自定义标题、断行及分栏 |
-| JSON | RFC 6901 Pointer，已提供的段落 ID | 非标准结构由字段定位，章节需结合实际层级 |
-| XML | 常见论文节、段落原生 ID 与元素路径 | 命名空间重名、混排元素、表格与公式语义 |
-
-`pdftotext` 使用布局模式。未编号的自定义标题、跨页和双栏需要人工复核页图；扫描页、密码保护和坏页以诊断进入接管流程。
-Markdown 机械检查覆盖常用行内链接和引用定义、反引号与波浪线围栏，包括常见引用块。复杂 Markdown 写法可同时在渲染器中查看。
-
-## 契约和结束状态
-
-校验支持直接字段映射、必填字段清单、常见 schema 包装，及 `required`、`type`、`properties`、`items`、`minItems`、`const`、`enum`、`allOf`、`additionalProperties`。直接字段映射的字段视为必填，schema 的 `properties` 用 `required` 指定必填。闭合约束按它所在的对象或分支检查。布尔值与数字区分，数值相等的整数和整值浮点数按 JSON 数值比较。红线类型错误或缺少声明的本地产物会使校验失败。
-复杂 schema 关键字会生成待人工核对提示。收到提示时读回原契约，确认剩余约束并如实决定状态。如果封闭契约与题面必需字段直接冲突，记录具体冲突与需裁定的位置。
-
-最终编辑并保存笔记和 JSON 后，运行一次校验。退出码 `0` 允许继续核对科学提示，退出码 `1` 指向必须修正的错误。
-有范围约束、标题候选歧义或页码版本差异时，结合任务与原文判断提示。确认范围内原文、笔记、证据及契约全部核实后，必须在保存的 JSON 中把 `status` 设置为 `"success"`，并对这次保存执行校验。
-需要接管时指出位置及下一步。定位与写法可查 [卡片与失分处理](references/notes_rubric_and_failure_modes.md)。
+- 复杂跨栏、短双栏、旋转页面、跨页表、无边框表、合并单元格、脚注和数学排版需要看原页。表格恢复依赖后端实际检测到的边界，Poppler 保留文字和坐标供核对。
+- `scanned_pages` 是低文本候选，也可能是图页、空白页或极少文字的附页。加密与损坏文件留下诊断和来源记录。状态按实际可读性和任务完成情况填写。
+- JSON 中常见章节容器可生成标题候选。XML 支持 JATS 的原生节和段 ID。TeX 读取常见标题命令和实际源文本，外部 `\\input`、宏展开和编译需要额外材料。
+- 门禁覆盖 `direct_fields`、根层直接字段、`properties`、`required`、`allOf`、`items`、`minItems`、类型、`enum`、`const` 和额外属性规则。扩展声明产生复查警告。校验器提示页码、章节与科学笔记要点，证据内容仍由读者回查。
+- 工作文件用于单次运行，独立作业使用独立工作目录。更新解析代码时用相同材料比较候选树、栏序、图表和页码，再重试解析与校验。检查用例和退出含义见 [本地自测](references/self_eval_benchmark.md)。
+- 端到端演示见 [最小示例](examples/minimal_example.md)，其中材料与数值为虚构教学数据。

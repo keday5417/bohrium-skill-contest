@@ -1,50 +1,109 @@
-# ILLUSTRATIVE EXAMPLE — NOT FORMAL CASE OUTPUT
+# ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER
 
-以下为人造短文。将材料和批次保存为 UTF-8，使用仓库中的 Skill 路径作为 `skill`。
+虚构的两段科研文字，示范直接保存译稿、术语表和结果，再检查覆盖与术语。以下命令从 Skill 根目录运行。
 
-```sh
-skill="$PWD/submissions/reading-03-translation"
-example_dir="$(mktemp -d)"
-mkdir -p "$example_dir/input" "$example_dir/work"
-cat > "$example_dir/input/notes.md" <<'EOF'
-# Tracer diffusion
+~~~bash
+export PYTHONDONTWRITEBYTECODE=1
+T=/tmp/r03v2_test/demo
+mkdir -p "$T/input"
+cat > "$T/input/note.txt" <<'EOF'
+Tracer diffusion and diffusion were measured in 2.5 mL [1].
 
-The tracer diffusion experiment used 2.5 mL of buffer [1]. No drift was detected.
+The change was not detected in Fig. 2. \(D=k\) applies only to the control.
 EOF
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/prepare_translation.py" \
-  --input "$example_dir/input/notes.md" --source-lang en --target-lang zh \
-  --work-dir "$example_dir/work" --out-dir "$example_dir/standalone"
-cat > "$example_dir/work/glossary.json" <<'EOF'
-{"locked":true,"entries":[{"source_term":"tracer diffusion","target_term":"示踪剂扩散"}]}
+cat > "$T/input/task.md" <<'EOF'
+将两段译为简体中文，采用双语对照，保留公式、引文和量值。
 EOF
-cat > "$example_dir/work/translations.json" <<'EOF'
-{"translations":[
-  {"unit_id":"S01:u0001","translation":"示踪剂扩散","rationale":"采用锁定的现象名称。"},
-  {"unit_id":"S01:u0002","translation":"示踪剂扩散实验使用了 2.5 mL 缓冲液 [1]。未检测到漂移。","rationale":"保留体积与引用；未检测到限定观测结果。"}
+cat > "$T/input/case.json" <<'EOF'
+{
+  "case_id": "demo-translation",
+  "materials": [{"path": "note.txt", "source_id": "demo-source"}],
+  "output_contract": {
+    "direct_fields": {"title": "string", "format": "string"},
+    "properties": {
+      "artifacts": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+      "status": {"enum": ["partial", "success"]}
+    },
+    "required": ["artifacts"]
+  }
+}
+EOF
+python3 scripts/prepare_translation.py --case-json "$T/input/case.json" \
+  --work-dir "$T/work" --output-dir "$T/out" --init-checkpoint
+~~~
+
+直接保存示意成果。例中的复核依据来自虚构的原文与示例任务。
+
+~~~bash
+cat > "$T/out/bilingual_translation.md" <<'EOF'
+# 示意双语译稿
+
+## S01-U0001
+
+**原文**
+
+Tracer diffusion and diffusion were measured in 2.5 mL [1].
+
+**译文**
+
+在 2.5 mL 样品中测量了示踪扩散和扩散 [1]。
+
+**依据**
+
+observed_fact，demo-source，第 1 行。保留两个不同术语、体积和引用。
+
+## S01-U0002
+
+**原文**
+
+The change was not detected in Fig. 2. \(D=k\) applies only to the control.
+
+**译文**
+
+图 2 中未检测到该变化。\(D=k\) 仅适用于对照组。
+
+**依据**
+
+observed_fact，demo-source，第 3 行。“未检测到”保留检出边界，“仅”限定公式。
+EOF
+cat > "$T/out/glossary.json" <<'EOF'
+{"entries": [
+  {"source_term": "tracer diffusion", "target_term": "示踪扩散", "reason": "第 1 行并列项"},
+  {"source_term": "diffusion", "target_term": "扩散", "reason": "第 1 行并列项"}
 ]}
 EOF
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/assemble_and_verify.py" \
-  --work-dir "$example_dir/work" --out-dir "$example_dir/standalone"
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/assemble_and_verify.py" \
-  --verify-only --out-dir "$example_dir/standalone"
-```
+python3 - "$T/out/result.json" <<'PY'
+import json
+from pathlib import Path
+import sys
 
-用同一材料模拟 Harbor。生产运行中 `input`、`harbor-work`、`harbor-output` 分别对应 `/input`、`/app/work`、`/app/output`。
+path = Path(sys.argv[1])
+result = json.loads(path.read_text(encoding="utf-8"))
+result.update(title="扩散样例", format="markdown",
+              artifacts=["bilingual_translation.md", "glossary.json"],
+              status="partial", uncertainty=[],
+              coverage_record={"expected": ["S01-U0001", "S01-U0002"],
+                               "translated": ["S01-U0001", "S01-U0002"], "unresolved": []})
+result["change_records"].append({"action": "translate", "units": 2})
+path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+python3 scripts/verify_translation.py --case-json "$T/input/case.json" \
+  --work-dir "$T/work" --output-dir "$T/out"
+~~~
 
-```sh
-cat > "$example_dir/input/case.json" <<'EOF'
-{"case_id":"illustrative-translation","source_lang":"en","target_lang":"zh","materials":[{"path":"notes.md","filename":"Lab notes"}],"output_contract":{"title":"string","translations":{"type":"array","minItems":2}}}
-EOF
-printf '%s\n' '将标题与段落译成中文，保留原文定位。' > "$example_dir/input/task.md"
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/prepare_translation.py" \
-  --case-json "$example_dir/input/case.json" --task-md "$example_dir/input/task.md" \
-  --work-dir "$example_dir/harbor-work" --out-dir "$example_dir/harbor-output"
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/assemble_and_verify.py" \
-  --work-dir "$example_dir/harbor-work" --out-dir "$example_dir/harbor-output" \
-  --case-json "$example_dir/input/case.json" --translated-json "$example_dir/work/translations.json" \
-  --glossary "$example_dir/work/glossary.json"
-PYTHONDONTWRITEBYTECODE=1 python3 "$skill/scripts/assemble_and_verify.py" \
-  --verify-only --out-dir "$example_dir/harbor-output" --case-json "$example_dir/input/case.json"
-```
+示意预检报告的 coverage 为 {"expected": 2, "translated": 2}。实际操作时读取 errors 与 warnings，逐句对照来源。确认范围、术语和限定均正确后，保存最终结果并再次门禁。
 
-`result.json` 保存案例字段、来源和段落对照。参见 [示意 JSON](sample_output_illustrative.json)。`bilingual_alignment.md` 提供可浏览的同序对照表。
+~~~bash
+python3 - "$T/out/result.json" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+result = json.loads(path.read_text(encoding="utf-8"))
+result["status"] = "success"
+path.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+python3 scripts/verify_translation.py --case-json "$T/input/case.json" \
+  --work-dir "$T/work" --output-dir "$T/out"
+~~~

@@ -1,50 +1,100 @@
 ---
 name: literature-translation-aligner
 description: >-
-  为科研文献提供中英互译、术语表抽取与全篇锁定、长文分段续译和段落级双语对照，
-  核验数字、单位、公式、引用、图表编号及否定限定。科研文献翻译任务触发此技能。
-  非文献纯问答、纯润色、无原文的摘要生成属于其他任务。
+  科研文献翻译与复核。把实际 PDF、Markdown、纯文本、LaTeX、JSON 或 XML 按原文位置切分，
+  锁定术语，直接交付可编辑的双语对照稿和符合案例契约的 result.json。
+  适用于全文或指定段落的翻译，以及数字、公式、引用和学术限定关系的核验。
 ---
 
-# 文献翻译与段落对照
+# 科研文献翻译 v2.0
 
-## Harbor 工作流
+在真实材料上做到**术语稳、段落全、关系准、可核验**。先读案例和任务，确认材料身份、目标语、范围和交付字段。
+以实际文件、版面和原句为准。先区分期刊或会议出版版、预印本、学位论文、工程材料和身份待核的材料。同题不同版本各有独立来源。
+标准路径为 /input/case.json、/input/task.md、/app/work 和 /app/output。使用同目录的两份 Python 3.9+ 脚本。
+将译稿和 result.json 直接保存到 /app/output，按进度续写。唯一的准备索引是 /app/work/source_units.json。
 
-1. 读取 `/input/task.md` 与 `/input/case.json`，核对挂载材料、`case_id`、`output_contract`、原文和目标语，以及所需章节、段落、题注、表头或参考文献。用实际材料确定语言和领域。若任务只要求一段范围，用 `--pages`、`--section` 或首次提取后确认的 `--unit-id` 重跑准备。节名用提取后的完整名称，标题可用 `@title`。
-2. 运行准备脚本。按任务补 `--source-lang` 和 `--target-lang`，例如中译英用 `--source-lang zh --target-lang en`。安装位置为 `/skills/weekly-skill`。
+| 基础 Agent 常见失败 | 本流程的处理 |
+|---|---|
+| 长文跳段、跨栏错序或续页重译 | 按物理页或结构锚点建立单元清单。对照版面合读续段，按单元 ID 一次交付并核对覆盖。 |
+| 标题、正文与图注术语漂移 | 从任务指定词表和真实语境锁定译名。最终按单元做非重叠词面计数。 |
+| 掉了否定或把推测译成结论 | 逐句确定谓词、否定作用域、量词与限定词，以词面告警定位二次精读。 |
+| 丢失公式、编号、单位和引文 | 保留公式原串、量值和引文标记，做逐单元计数并复查各值所指。 |
+| 扫描件缺页时补写“预期内容” | 核查原页或可用 OCR，标记缺失页及接管动作，按实际覆盖报告。 |
 
-   ```sh
-   python3 /skills/weekly-skill/scripts/prepare_translation.py \
-     --case-json /input/case.json --task-md /input/task.md \
-     --work-dir /app/work --out-dir /app/output
-   ```
+## 1. 读取材料并写阶段检查点
 
-   脚本先写 `/app/output/result.json` 检查点，再生成 `translation_units.json`、`glossary_draft.json` 和 `protected_tokens.json`。以 `source_id` 回查原文件、字节数和 SHA-256。显式路径失效时核实挂载位置。检查提取缺口、页码和段落顺序。Harbor 上限为 64 次模型请求、900 秒，每次响应最多 16384 tokens。按实际范围及时保存已完成的交付。
+读 /input/case.json、/input/task.md，记下目标语、术语约束和评分范围。以 case 的 output_contract 及任务明示要求为准。
+先列出 /input 的实际文件。案例声明绝对路径或路径字段时严格依照声明，发现失效时报告该路径。
+相同展示名、其他版本和错误领域标签均需回原文件核实。用下列入口准备真实来源与阶段结果。
 
-3. 在 `/app/work/glossary.json` 锁定本任务的核心术语。结合题目指定译名、候选词上下文和缩写首现定义，填写 `target_term`，统一全称与缩写规则。按原单元顺序分批翻译，使用前后相邻段落辨认指代、跨页续句和术语的不同义项。逐段保留句意和逻辑，核对否定的作用域、限定范围、因果、让步和指代。逐字保留可核验的公式、DOI、URL、引用标记，保持有效位数、量纲和图表编号。每段记录具体译法依据和待查位置。已确认的专名、公式等按字段词典保留。每批保存单独的 JSON，按批次顺序累计组装。修订时替换原批次中的记录，保持同一 ID 仅出现一次。
+~~~bash
+cd /app/work
+python3 /skills/weekly-skill/scripts/prepare_translation.py --init-checkpoint
+~~~
 
-4. 组装并查看 `translation_audit.json`。处理漏段、术语漂移、受保护标记、定位错误及未复核的否定限定。遇到 `SENTENCE_REVIEW`，逐句核对多项数值各自的组别、单位和分母，同一年份不同作者的引文各自支撑的论断，以及多处否定各自的对象和作用域。词面计数相同也要回查这些对应关系。影响所需范围的扫描、图片公式或表格缺口可写入译文单元的 `uncertainty`。未抽取成单元的材料缺口写入 `/app/work/source_notes.json`，以便组装时保留原文定位和接管说明。按案例契约补充有原文依据的专用字段，可保存到 `/app/work/contract_values.json` 后重新组装。
+对任务明确指定的 PDF 物理页，可加 --pages 2-4 等参数。按印刷页选段时先用原件核对物理页映射。
+如案例未列路径而挂载里包含旁证，可用重复的 --material 精确选定任务原文，选用理由写进 change_records。
+打开 source_units.json，读 sources、issues 和 physical_page_scope，再按 ID 读取 units 的所需片段。
+先看问题代码和受影响的来源，再确认后续要读取哪些物理页或原始结构节点。
+case 中的真实材料路径与任务设定有冲突时，保留实际读到的证据与未解决的问题。
+sources 将文件路径、字节数和 SHA-256 绑定到 source_id。复核出版身份与 DOI 时写明证据所在页或结构位置。
+对于已有阶段 result.json，准备脚本会保留磁盘上的进度。首次创建的 partial 只是检查点，可能尚缺契约字段。
 
-   ```sh
-   python3 /skills/weekly-skill/scripts/assemble_and_verify.py \
-     --work-dir /app/work --out-dir /app/output --case-json /input/case.json \
-     --translated-json /app/work/batch-01.json
-   ```
+## 2. 锁术语并逐单元直接翻译
 
-   多批时重复 `--translated-json`。每个已完成的批次都可更新 `result.json`、双语对照 Markdown/JSON、锁定术语表和审计报告。结果中的译文记录须写明 `unit_id`，并使用已审计的原样译文和 PDF 定位。修复替换字符、PUA/CID 乱码、围栏以及表格或内部链接问题后重新组装。最后一次修改并保存 `/app/output/result.json` **之后**运行下列只读门禁。退出码 0 时交付 `success`。预算耗尽或仍有缺口时交付已有产物与诚实状态。
+任务指定译名优先。根据专业语境、定义句、缩写首次出现和图表用法确定 glossary.json。
+每个锁定项用 source_term 和 target_term，可补 source_variants、reason 和定义锚点。候选频数仅用于找词。
+同形异义时锁定更具体的短语并写清适用场景。需要新译名时回查受影响的标题、摘要、正文、图注和结论。
 
-   ```sh
-   python3 /skills/weekly-skill/scripts/assemble_and_verify.py \
-     --verify-only --out-dir /app/output --case-json /input/case.json
-   ```
+用 source_units.json 构建任务范围内的覆盖清单，区分应译、原样保留、待核查及任务范围外的单元。
+先完成一个实际片段并保存，后续在固定 ID 下续写。每次从上个译文末尾及下一个源单元恢复上下文。
+按页面或章节处理少量连续单元。长单元内部可按对应句组留空行，覆盖清单仍用同一个 unit_id。
+遇跨页续句、双栏串读、断词、脚注和表头，先核验前后页及原版面再翻译。按物理页标签保留两端位置。
+PDF 提取行号与物理页共同定位，印刷页码另行核实。JSON 使用 Pointer，XML 优先保留原生 ID。
+用上一单元的术语和指代恢复语境，在当前单元的依据里记录跨段所指。
+发现抽取断行或串栏时在依据中注明核对与修正，保留段落对齐。表格保留表头、列、单位、行键和脚注。
+对每个数字保留符号、范围、精度、单位和所属变量。保留公式、LaTeX、引用、DOI 与图表编号。
+逐句核对代词指代及作用域，保留否定、可能性、条件、比较方向和让步关系。
+特查多组数值、多引文、多重否定和条件嵌套。词面出现频数相等时仍需检查每项修饰对象。
 
-## 状态和接管
+依据使用 observed_fact 记录原句可直接支持的译法，以及页码、节、行或源结构位置。
+推断使用 inference，注明原句线索、推导过程和依赖的假设。未报告、无法识别或冲突用 unverified_or_missing。
+图像公式、图例和失真的字形应回原页确认。可用容器提供的页面渲染、OCR 或可视工具，具体按现场依赖确认。
+缺失处用 ⟦未译 / UNTRANSLATED⟧，记录物理页、影响和人工接管动作。剩余可核实段落照常翻译。
 
-- `success` 表示范围内的对照、定位和受支持的契约校验通过。否定与限定的匹配是词面提示，语义仍需按原句复核。
-- `partial` 保留已译内容，指出缺失单元、范围截断、契约缺项或仍待人工处理的段落、表格和图像。
-- `unverifiable` 表示材料存在但可用原文无法恢复，例如密文、损坏文件或无可用文字层且 OCR 失败。
-- `refused` 表示任务、案例标识或全部声明的材料缺失等输入前提未满足。
+## 3. 保存译稿、术语表和结构化结果
 
-遇到跨栏断句、扫描模糊、图片表格与公式、参考文献断裂或语言混杂时参见 [异常处理](references/troubleshooting.md)。编写批次、术语表和案例字段前查阅 [字段词典](references/schema.md)。[最小示例](examples/minimal_example.md) 包含 Standalone 与 Harbor 调用。
+默认交付 /app/output/bilingual_translation.md 和 /app/output/glossary.json。案例有明确文件名时依案例实际要求。
+每个单元用单独一行二级标题（例如 ## S01-U0001），下接各占一行的 **原文**、**译文** 和 **依据**。
+保留准备单元的输入顺序。不同来源各自编号。可在依据中记录物理页、印刷页、节、结构定位、术语选择或局限。
+文件用 UTF-8。公式、引用、编号保留原形。原文字面代码用闭合的围栏，图片或附件链接指向有效文件。
+译稿续写期间更新 /app/output/result.json 的真实进度。保存有可用译文的阶段结果，以防超过 900 秒或 64 次请求。
 
-运行需要 Python 3.9+。文本可直接处理。PDF 按 PyMuPDF（`fitz`）、`pdfplumber`、Poppler `pdftotext -bbox-layout`、`pypdf` 的顺序探测可用后端。扫描回退使用 Poppler `pdftoppm` 和 Tesseract。依赖选择与本地故障诊断见异常处理。
+结果必须保留原始 case_id、全部适用契约字段、status、sources、uncertainty、change_records。
+sources 保留预处理的 SHA-256 和字节数。在合同允许时补出版身份，或用已有字段关联原文身份与依据。
+记录 coverage_record，含范围、预期/已译/原样保留/待核查单元 ID 与缺页。契约闭合时放入允许的审计字段。
+案例只要求部分页面或章节时，写明实际纳入范围，并在报告中说明由较宽准备范围产生的漏译提示。
+优先填好契约的必填值、严格类型、最小数量和实体交叉引用。需要内嵌译文时，从最终译稿同步正文、ID、定位与依据。
+记录哪些段落翻译、哪些保护标记保留、哪些疑点已凭原文解决。仍待落实的事项写进 uncertainty。
+相对产物路径以 /app/output 为基准。使用契约声明的字段，合同允许时可用 artifacts 串起两份产物。
+
+## 4. 核验、确认状态与最终保存
+
+先对当前阶段文件运行门禁，阅读 /app/work/verify_report.json。修正 errors[]，在原文中逐条处理 warnings[]。
+warnings[] 提示漏译、顺序、术语漂移、保护标记与极性线索。查实的误报可在 change_records 留下定位和理由。
+用 verify_report.json 的覆盖计数对照任务范围内的清单，回查重复 ID 和首尾单元。
+脚本逐一核对形式契约和词面信号。语义准确、原页完整和术语指称由你对实际来源核实。
+**全部要求内容完成、语义和证据核实、硬门禁预检通过后，显式将 status 更新为 "success" 或契约规定的完成值。**
+同步移除已解除的 translation_pending，更新范围、覆盖记录和仍存在的真实限制。
+部分完成用契约允许的 partial 值并写明实际缺口。无可信材料或无法判断时选用契约允许的对应非完成状态。
+完成最后一次 result.json 与译稿编辑并保存后，再运行同一条命令作为最终门禁。末次修改有效文件后重新运行。
+只要存在必填项、类型、最小条数、路径、字符或围栏硬错误，就修复并复核状态。退出 0 仍需阅读 warnings[]。
+
+~~~bash
+python3 /skills/weekly-skill/scripts/verify_translation.py
+~~~
+
+最终汇报真实产物、译文范围、未决事项和复核结果。保留可编辑的交付文件。
+契约方言、依赖与本地 CLI 见 [README](README.md)。
+译法复核与边界模板见 [科研翻译复核表](references/translation_rubric_and_failure_modes.md)。
+两个单元的端到端示例见 [最小示例](examples/minimal_example.md)。

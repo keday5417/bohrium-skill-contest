@@ -1,32 +1,33 @@
-# Methods & Experiments Writer v1.5
+# W09 方法与实验章节写作 v3.0
 
-加载 [SKILL.md](SKILL.md)，从代码、配置、日志和数据说明回查方法、设置、对照和限制。工具负责索引与门禁，Agent 依据原件编辑稿件和结果。
+使用论文原件、源码、配置、生效日志和实验表，为可编辑方法与实验稿件建立逐条可追溯的证据。适合成稿、核改、格式化与重构。可按同一流程处理完整章节或任务指定的小节。
 
 ## 调用
 
-Harbor 将本目录安装于 `/skills/weekly-skill`，从 `/input` 读取案例，工作文件保存在 `/app/work`，最终产物保存于 `/app/output`。工具使用 Python 3.9+ 标准库。PDF 文本层可用 Poppler `pdftotext`，工具缺失或文本不可读时记录来源状态。
-
-独立运行时，`$skill` 为本目录，`$demo` 为输入、工作和输出目录的共同上级。完整演示见 [最小示例](examples/minimal_example.md)。
+Harbor 加载 /skills/weekly-skill/SKILL.md，提供 /input/case.json、/input/task.md 和输入材料。按以下顺序执行，尾部命令按稿件格式和位置调整。
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
-python3 "$skill/scripts/extract_exp_facts.py" \
-  --case-json "$demo/input/case.json" --task-md "$demo/input/task.md" \
-  --input-dir "$demo/input" --work-dir "$demo/work" --output-dir "$demo/output" \
-  --init-checkpoint
-# 按契约完成并保存稿件与 result.json，再验证
-python3 "$skill/scripts/verify_methods_exp.py" \
-  --case-json "$demo/input/case.json" --work-dir "$demo/work" \
-  --output-dir "$demo/output" --manuscript methods_experiments.md
+python3 /skills/weekly-skill/scripts/extract_exp_pro.py
+# Agent 按案例生成并保存可编辑稿与 /app/output/result.json。
+python3 /skills/weekly-skill/scripts/verify_methods_pro.py --manuscript methods.md
 ```
 
-## 来源与契约
+本地调用时使用各脚本 --help。提取器接受 --input-dir、--case-json、--task-md、--work-dir 和可重复的 --material。校验器接受 --case-json、--work-dir、--output-dir 和可重复的 --manuscript。内联稿可以省略 --manuscript。案例声明非预置字段名的文件时，用 --manuscript 明确传入实际路径。
 
-- 材料路径以输入根为基准，`/input/…` 映射到 CLI 指定的根目录。有显式声明时只读对应文件或目录，缺失路径原样记录。可用多个 `--material` 补入经案例确认的路径。无声明时递归索引已支持的普通文件。控制文件单独指纹化。
-- 扫描 YAML、JSON、TOML、INI、CFG、Python、Shell、LOG、TXT、CSV、TSV、Markdown、TeX 和可选的 PDF 文本层。每份最多索引 2 MiB 文本和 300 条候选，文件指纹覆盖全部字节。PDF 行号来自实际页的布局文本。长日志、复杂配置、扫图 PDF 和缺失的间接附件需要回查原件或使用案例提供的工具。
-- `extracted_facts.json` 提供来源指纹、锚点候选、候选冲突、来源缺口与未索引项。`--init-checkpoint` 仅在缺少 `result.json` 时创建初始 `partial`。阶段可用于减少冲突误报。日志数值词形可能出自其它运行或注释，须回到实际使用条件。
-- `--manuscript` 可重复，接受输出目录中的相对或绝对路径。命名特殊的产物可显式传入。Markdown 本地链接须能解析到输出文件。引用输入时用文字或行内代码保留锚点。二进制附件做存在性检查，所需预览由 Agent 真实渲染。
-- 契约支持直接字段映射与列表、`direct_fields`、`properties`、`required`、`allOf`、`items`、`minItems`、`maxItems`、`minLength`、`type`、`const`、`enum`、`additionalProperties: false`。直接字段与 `properties` 保留 `title` 和 `format`。整数和布尔分别检查。根层保留 Harbor 强制结果字段。契约显式声明时该字段也参与校验。闭合约束按所在对象分支应用。其它关键词需复核原始契约。
-- `verify_report.json` 中的 `errors` 对应退出码 1，包括非法 JSON、案例标识、必填字段、`minItems`、产物缺失或不可读、U+FFFD、Markdown 未闭合围栏。`contract_violations` 记录类型、闭合等其它约束。`warnings` 提醒核查数值、冲突和覆盖。结果拟标 `success` 时还须检查 `ready_for_success` 并核对正文与证据。
+[最小调用示例](examples/minimal_example.md) 可独立运行，包含自建材料、案例契约、可编辑稿及示意结果。Python 3.9+ 可处理文本，无第三方依赖。PDF 按 PyMuPDF（fitz）、pdfplumber、Poppler（pdftotext）顺序调用可用后端。可在具备安装权限的环境选配其一。Harbor 的工具以案例资源清单和实际可用情况为准。
 
-更新同义键前核实语义和统计口径。修改脚本后在独立目录复跑样例、缺字段、空数组、布尔整数、配置信息冲突和同名路径干扰。
+## 输出和边界
+
+| 位置 | 作用 |
+| --- | --- |
+| work/exp_outline.json | 路径、哈希、来源状态、带锚点的抽取候选和同上下文候选冲突 |
+| work/exp_workbench.md | 同一候选数据导出的 Markdown 与 LaTeX 参数／实验比对底表，以及命令和冲突定位 |
+| output/result.json 及声明稿件 | Agent 根据真实材料、case_id、output_contract 和运行时四键交付 |
+| work/verify_report.json | 校验状态 status、正式结果状态 result_status、阻断项 errors 和非阻断 warnings |
+
+提取脚本只在工作目录写入两个中间文件。工作目录可在合法可写位置选择，/input、/app/output 及其子目录和符号链接别名受保护。文本锚点用文件与行号，PDF 锚点用页和提取行。提取有前缀与候选上限，报告中的缺口是回读原件的线索。源码和命令作为文本读取。扫描件或缺少后端时，从 source_gaps 定位，按案例条件通过可用渲染或 OCR 工具复核原页。
+
+校验器遇到 JSON、运行标识、必需顶层契约、显式文件或严重排版错误时返回 1。启发式科学检查和嵌套契约疑点进入 warnings，通过门禁时返回 0，报告的 status 为 success。它检查常见的 Schema 及直接字段声明，复杂分支、对象闭合和领域取舍由 Agent 对照原始契约核实。显示为 success 的报告仍可能对应正式结果的 partial。LaTeX 环境检查辅助定位失配。编译、渲染、引文证据、部分缺口和实验可比性由作者复核。
+
+[方法写作参考](references/methods_rubric_and_patterns.md) 包含证据取舍和表格模板。[自评参考](references/self_eval_benchmark.md) 包含检查项、可重做的对照流程与证据留存方法。

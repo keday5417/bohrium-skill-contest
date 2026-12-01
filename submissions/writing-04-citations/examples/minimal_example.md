@@ -1,106 +1,121 @@
-# 最小调用示例
+# ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER
 
-**ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER**
+这是虚构的验证流程，演示 DOI 缺失、脚注锚点和可复核的局部修改。将以下片段保存到独立工作目录中的同名文件，用所列命令调用。
 
-这个教学样例只演示 CLI 路径、编号和结果格式。短稿、库及证据文字均为虚构。
+## 输入
 
-## 输入目录 `demo/in/`
+input/task.md
 
-`case.json`
+~~~md
+按 GB/T 7714—2015 顺序编码完善稿件引用。保留脚注的实验条件及两个公开教学笔记。
+~~~
 
-```json
+input/case.json
+
+~~~json
 {
-  "case_id": "illustrative-example",
-  "inputs": {"manuscript": "draft.md", "bibliography": ["refs.bib"]},
-  "citation_style": "IEEE",
+  "case_id": "illustrative-citations",
+  "manuscript": "draft.md",
+  "library": "library.bib",
+  "evidence_files": ["teaching-evidence.txt"],
   "output_contract": {
-    "required": ["revised_manuscript", "references_formatted"],
+    "required": ["manuscript", "references", "claim_checks"],
     "properties": {
-      "revised_manuscript": {"type": "string"},
-      "references_formatted": {"type": "string"}
+      "manuscript": {"type": "string"},
+      "references": {"type": "string"},
+      "claim_checks": {"type": "array", "minItems": 2}
     }
   }
 }
-```
+~~~
 
-`task.md`
+input/draft.md
 
-```markdown
-Add an IEEE citation for the example instruction using evidence.md. Keep the manuscript editable.
-```
+~~~md
+# 教学样例
 
-`draft.md`
+重复三次[^setup]，使用蓝色样卡 A [4]。
 
-```markdown
-Write down the reviewer decision for each page.
-```
+[^setup]: 室温条件记在笔记附页 [7]。
 
-`refs.bib`
+# 参考文献
 
-```bibtex
-@article{lin2020,
-  author = {Lin, Mei},
-  title = {Annotation practice},
-  journal = {Example Journal},
-  year = {2020},
-  pages = {8--13}
+[4] Lin A. 样卡读数笔记[R]. 练习文档集, 2024.
+[7] Rao B. 台架设置笔记[R]. 练习文档集, 2024.
+~~~
+
+input/library.bib
+
+~~~bibtex
+@techreport{sampleCard,
+  author = {Lin, An},
+  title = {样卡读数笔记},
+  institution = {练习文档集},
+  year = {2024}
 }
-```
+@techreport{benchSetup,
+  author = {Rao, Bo},
+  title = {台架设置笔记},
+  institution = {练习文档集},
+  year = {2024}
+}
+~~~
 
-`evidence.md`
+input/teaching-evidence.txt
 
-```markdown
-# Annotation practice — illustrative excerpt, page 8
-Record the reviewer decision for each page before proceeding.
-```
+~~~text
+样卡读数笔记 | 步骤 1 | 本练习取蓝色样卡 A。
+台架设置笔记 | 附页 | 本练习在室温条件下进行。
+~~~
 
-## 调用和示意输出
+## 调用与核查
 
-从提交目录执行以下命令，然后实际打开源材料和候选。扫描得到 1 条原始记录和 1 条候选。阶段 `result.json` 的状态为 `partial`，索引中的证据文件是 `s5`。
+~~~sh
+python3 scripts/parse_citations_pro.py --case-json input/case.json --work-dir work
+~~~
 
-```sh
-python3 scripts/inspect_citations.py --case-json demo/in/case.json \
-  --work-dir demo/work --output-dir demo/out --source demo/in/evidence.md \
-  --init-checkpoint
-```
+示意。工作台识别首现 [7, 4]，脚注定义在锚点被读到。用原稿的 [4] 与 [7] 条目核上下文，再看两份虚构笔记在证据文本中的定位。证据只直接支持样卡颜色和室温条件。重复次数是稿件作者声称的步骤，留在示例稿中并标为待核。原库与文末文本的作者写法有差异时，可以经人工消歧后选择两份笔记作最终条目。
 
-在 `demo/out/revised_manuscript.md` 保存可编辑正文。
+## 示意输出
 
-```markdown
-Write down the reviewer decision for each page [1].
-```
+output/revised_manuscript.md
 
-在 `demo/out/references_formatted.md` 保存文献表。
+~~~md
+# 教学样例
 
-```markdown
-# References
-[1] M. Lin, “Annotation practice,” Example Journal, pp. 8--13, 2020.
-```
+重复三次[^setup]，使用蓝色样卡 A [2]。
 
-核对这组教学材料之后，在 `demo/out/result.json` 保存以下结果。实际运行时把索引中的 SHA-256、字节数作为出处属性保留，并按实际契约组织证据。
+[^setup]: 室温条件见台架设置笔记 [1]。
+~~~
 
-```json
+output/references_formatted.md
+
+~~~md
+[1] RAO B. 台架设置笔记[R]. 练习文档集, 2024.
+[2] LIN A. 样卡读数笔记[R]. 练习文档集, 2024.
+~~~
+
+output/result.json
+
+~~~json
 {
-  "case_id": "illustrative-example",
-  "status": "success",
-  "revised_manuscript": "revised_manuscript.md",
-  "references_formatted": "references_formatted.md",
-  "sources": [{"source_id": "s5", "path": "in/evidence.md", "source_location": "p. 8"}],
-  "uncertainty": ["The illustrative input supplies no DOI."],
-  "change_records": [{
-    "manuscript_line": 1,
-    "citation": "[1]",
-    "ref_id": "lin2020",
-    "evidence_state": "observed_fact",
-    "source_id": "s5",
-    "source_location": "p. 8, instruction sentence"
-  }]
+  "case_id": "illustrative-citations",
+  "status": "partial",
+  "manuscript": "revised_manuscript.md",
+  "references": "references_formatted.md",
+  "claim_checks": [
+    {"claim": "蓝色样卡 A", "source_id": "notes", "locator": "步骤 1", "finding": "observed_fact"},
+    {"claim": "室温条件", "source_id": "notes", "locator": "台架设置笔记附页", "finding": "observed_fact"}
+  ],
+  "sources": [{"source_id": "notes", "source": "teaching-evidence.txt"}],
+  "uncertainty": [{"claim": "重复三次", "reason": "输入笔记未给出重复次数"}],
+  "change_records": [{"old": [7, 4], "new": [1, 2], "reason": "脚注锚点位于样卡引文之前"}]
 }
-```
+~~~
 
-```sh
-python3 scripts/verify_citations.py --case-json demo/in/case.json \
-  --work-dir demo/work --output-dir demo/out
-```
+~~~sh
+python3 scripts/verify_citations_pro.py --case-json input/case.json \
+  --output-dir output --work-dir work
+~~~
 
-预期退出 `0`，报告中编号集合为 `[1]`。书目缺 DOI 提示可留在 `warnings[]`。正文改成 `[9]` 后会提示孤引、文末未引条目及首次出现乱序；契约要求的文件被删去则退出 `1`。
+示意。门禁可返回退出 0，记首现 [1, 2] 并提示缺 DOI。状态仍为 partial，已知原因是证据未报告重复次数。只有实质核验和契约自查完成才显式保存 success 并执行最终门禁。

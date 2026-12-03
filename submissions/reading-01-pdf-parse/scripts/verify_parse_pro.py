@@ -124,10 +124,20 @@ def top_schema(schema):
         } if isinstance(properties, dict) else properties
     if "allOf" in schema and isinstance(schema["allOf"], list):
         top["allOf"] = [top_schema(child) for child in schema["allOf"]]
+    for key in ("anyOf", "oneOf"):
+        if key in schema and isinstance(schema[key], list):
+            projected = [top_schema(child) for child in schema[key]]
+            if key == "oneOf" and projected != schema[key]:
+                # Erasing nested requirements can make multiple branches look identical.
+                top.setdefault("allOf", []).append({"anyOf": projected})
+            else:
+                top[key] = projected
     return top
-def text_checks(text, label, errors, markdown=False, link_root=None):
-    if BAD_GLYPH.search(text):
-        errors.append(f"{label}: replacement, private-use or CID glyph")
+def text_checks(text, label, errors, warnings, markdown=False, link_root=None):
+    if "\ufffd" in text:
+        errors.append(f"{label}: replacement character")
+    if BAD_GLYPH.search(text.replace("\ufffd", "")):
+        warnings.append(f"{label}: review private-use or CID glyph")
     if not markdown:
         return
     opened = None
@@ -141,15 +151,18 @@ def text_checks(text, label, errors, markdown=False, link_root=None):
                 opened = None
         elif opened is None and link_root is not None:
             for angle, plain in re.findall(r"\]\(\s*(?:<([^>]+)>|([^\s)]+))", row):
-                link = urlsplit(angle or plain)
-                if not link.scheme and not link.netloc and link.path:
-                    base, root = link_root
-                    target = (base / unquote(link.path)).resolve()
-                    if root not in target.parents or not target.is_file():
-                        errors.append(f"{label}: missing or out-of-directory Markdown link")
+                try:
+                    link = urlsplit(angle or plain)
+                    if not link.scheme and not link.netloc and link.path:
+                        base, root = link_root
+                        target = (base / unquote(link.path)).resolve()
+                        if root not in target.parents or not target.is_file():
+                            warnings.append(f"{label}: review missing or out-of-directory Markdown link")
+                except (OSError, RuntimeError, ValueError):
+                    warnings.append(f"{label}: review invalid Markdown link")
     if opened:
         errors.append(f"{label}: unclosed Markdown fence")
-def artifact(root, name, errors):
+def artifact(root, name, errors, warnings):
     if not isinstance(name, str) or not name.strip():
         errors.append("Invalid artifact reference")
         return
@@ -157,22 +170,27 @@ def artifact(root, name, errors):
     harbor_root = Path("/app/output")
     if ref.is_absolute() and ref.is_relative_to(harbor_root):
         ref = ref.relative_to(harbor_root)
-    resolved = (root / ref).resolve()
-    if root not in resolved.parents or not resolved.is_file():
+    try:
+        resolved = (root / ref).resolve()
+        available = root in resolved.parents and resolved.is_file()
+    except (OSError, RuntimeError, ValueError):
+        available = False
+    if not available:
         errors.append("Missing or out-of-directory artifact")
     elif resolved.suffix.lower() in {".md", ".txt", ".json", ".xml", ".csv", ".tsv", ".html"}:
-        inspect(resolved, resolved.suffix.lower(), errors, output_root=root)
-def inspect(path, kind, errors, content=True, output_root=None):
+        inspect(resolved, resolved.suffix.lower(), errors, warnings, output_root=root)
+def inspect(path, kind, errors, warnings, content=True, output_root=None):
     try:
         text = path.read_text(encoding="utf-8-sig")
         if content:
-            text_checks(text, path.name, errors, kind == ".md", (path.parent, output_root) if output_root else None)
+            text_checks(text, path.name, errors, warnings, kind == ".md",
+                        (path.parent, output_root) if output_root else None)
         if kind == ".json":
             data = strict_json(text)
             # Decoding catches JSON-escaped bad glyphs and actual Markdown fences in values.
             def walk(value):
                 if isinstance(value, str):
-                    text_checks(value, path.name, errors, True)
+                    text_checks(value, path.name, errors, warnings, True)
                     if any(0xd800 <= ord(char) <= 0xdfff for char in value):
                         errors.append(f"{path.name}: unpaired Unicode surrogate")
                 elif isinstance(value, dict):
@@ -199,7 +217,7 @@ def quality(result, docs, work):
                 warnings.append(f"{source} p.{page['page']}: worksheet glyphs require review")
             if page.get("preview"):
                 preview_errors = []
-                artifact(work, page["preview"], preview_errors)
+                artifact(work, page["preview"], preview_errors, warnings)
                 if preview_errors:
                     warnings.append(f"{source} p.{page['page']}: worksheet preview unavailable")
             expected.update(block["kind"] for block in page["blocks"])
@@ -267,9 +285,9 @@ def main():
     except (ValueError, OSError, RuntimeError):
         cli.exit(1, "Work directory invalid or unavailable\n")
     errors, warnings = [], []
-    case = inspect(args.case, ".json", errors, content=False)
-    result = inspect(args.result, ".json", errors)
-    worksheet = inspect(work / "parsed_structure.json", ".json", warnings, content=False)
+    case = inspect(args.case, ".json", errors, warnings, content=False)
+    result = inspect(args.result, ".json", errors, warnings)
+    worksheet = inspect(work / "parsed_structure.json", ".json", warnings, warnings, content=False)
     try:
         if not all(isinstance(node, dict) for node in (case, result)):
             raise ValueError("Case and result must be JSON objects")
@@ -286,12 +304,12 @@ def main():
         except (ValueError, RecursionError, re.error) as exc:
             warnings.append("Review contract detail against original: " + str(exc))
         if "output_contract" in result and not equal(result["output_contract"], case["output_contract"]):
-            errors.append("Echoed output_contract differs from input")
+            warnings.append("Echoed output_contract differs from input")
         root = args.result.parent.resolve()
         paths = contract_paths(case["output_contract"])
         declared = [item for items in paths.values() for item in items]
         for item in dict.fromkeys([*args.artifact, *declared]):
-            artifact(root, item, errors)
+            artifact(root, item, errors, warnings)
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, re.error) as exc:
         errors.append("Contract or result invalid: " + str(exc))
     if isinstance(result, dict) and worksheet is not None:

@@ -1,105 +1,34 @@
-# ILLUSTRATIVE EXAMPLE — NOT A FORMAL CASE OR ANSWER
+# 最小调用示例（Illustrative Example）
 
-这个例子展示从读取 PDF 到最终机械验证的接口。所有值和坐标均为示意。将有权读取的 PDF 放在测试目录，或者用[本地评测协议](../references/self_eval_benchmark.md)生成纯合成夹具。
-
-## 准备本地输入
-
-在 Skill 根目录运行。示意的任务要求是登记一个文档标题及其来源，并说明仍待校对的字段。实际运行按阅读到的任务和契约交付。
+本例测试从实际 PDF 到最终 JSON 的接口。用一份可读取的 PDF 作材料，在技能根目录执行以下命令，先将 `/path/to/local.pdf` 替换为文件路径。
 
 ```bash
 export PYTHONDONTWRITEBYTECODE=1
-mkdir -p /tmp/r01v4_test/example/{input,work,output}
-export TMPDIR=/tmp/r01v4_test/example/work TMP=/tmp/r01v4_test/example/work TEMP=/tmp/r01v4_test/example/work
+demo=/tmp/pdf-example
+mkdir -p "$demo"/{input,work,output}
+cp /path/to/local.pdf "$demo/input/sample.pdf"
+DEMO="$demo" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+root = Path(os.environ["DEMO"])
+types = dict(case_id="string", status="string", document="array",
+             sources="array", uncertainty="array", change_records="array")
+case = dict(case_id="illustrative-pdf", materials=[dict(path="sample.pdf")],
+            output_contract=dict(type="object", required=list(types),
+                                 properties={key: dict(type=value) for key, value in types.items()}))
+(root / "input/case.json").write_text(json.dumps(case), encoding="utf-8")
+(root / "input/task.md").write_text("Extract the document text with physical-page evidence.\n", encoding="utf-8")
+PY
+python3 scripts/parse_pdf_pro.py --case "$demo/input/case.json" --work-dir "$demo/work"
 ```
 
-将待解析原件复制到 `/tmp/r01v4_test/example/input/paper.pdf`。示意 `/tmp/r01v4_test/example/input/case.json` 如下。
-
-```json
-{
-  "case_id": "illustrative-pdf",
-  "materials": [{"path": "paper.pdf"}],
-  "output_contract": {
-    "type": "object",
-    "required": ["case_id", "status", "title", "sources", "uncertainty", "change_records"],
-    "properties": {
-      "case_id": {"const": "illustrative-pdf"},
-      "status": {"enum": ["partial", "success"]},
-      "title": {"type": ["string", "null"]},
-      "sources": {"type": "array", "minItems": 1},
-      "uncertainty": {"type": "array"},
-      "change_records": {"type": "array", "minItems": 1}
-    },
-    "additionalProperties": false
-  }
-}
-```
-
-## 解析与核查
+先读 `contract_summary.json` 和 `tables_and_issues_digest.md`，再在 `parsed_document.md` 找到原文，用块 ID 到 `parsed_structure.json` 核对页与行框。若正在审校，可把 [Skill 的示意结果](../SKILL.md#示意结果)保存为 `$demo/output/result.json`。该状态下 `document` 为空，`sources` 指向本例复制的材料。完成后用实际可验证的文本和页锚填充 `document`，更新状态和不确定性。
 
 ```bash
-python3 scripts/parse_pdf_pro.py --case /tmp/r01v4_test/example/input/case.json \
-  --work-dir /tmp/r01v4_test/example/work --render-pages all --pages 1
+python3 scripts/verify_parse_pro.py --case "$demo/input/case.json" \
+  --result "$demo/output/result.json" --work-dir "$demo/work"
 ```
 
-先打开工作目录的 `parsed_structure.json`。对照所引用的物理页原图或 PNG，核实候选是否是真实题名。结构和全文底稿包含页号和块 ID，可同时打开契约摘要和问题摘要缩小核查范围。若原件破损或内容不足，则记录该项无法判断。可选 OCR 可加 `--ocr --lang eng`，引擎需要已安装语言。
-
-以下示意工作结构片段展示应查阅的中间字段。真实提取可能有多个来源、多个物理页和更多块。
-
-```json
-{
-  "source_id": "s001",
-  "total_pages": 1,
-  "scanned_pages": [],
-  "pages": [{
-    "page": 1,
-    "preview": "s001-p0001.png",
-    "blocks": [{
-      "kind": "heading_candidate",
-      "source_id": "s001",
-      "page": 1,
-      "block_id": "s001:p0001:b0001",
-      "bbox": [44, 83, 315, 103],
-      "method": "fitz",
-      "text": "Illustrative document title"
-    }]
-  }]
-}
-```
-
-Agent 核对原件后按实际契约保存 `/tmp/r01v4_test/example/output/result.json`。以下是部分完成的示意，某些题名字符需要更清晰的原件。若能确认真实完整题名，填入相应原文，记录校对变更并核查剩余要求，再设成功状态。
-
-```json
-{
-  "case_id": "illustrative-pdf",
-  "status": "partial",
-  "title": null,
-  "sources": [{
-    "source_id": "s001",
-    "page": 1,
-    "block_id": "s001:p0001:b0001",
-    "bbox": [44, 83, 315, 103]
-  }],
-  "uncertainty": [{
-    "kind": "unverified_or_missing",
-    "field": "title",
-    "page": 1,
-    "reason": "The title region is visible. Some glyphs require a higher quality source."
-  }],
-  "change_records": [{
-    "action": "reviewed title candidate at the documented region"
-  }]
-}
-```
-
-上例为最小接口。生产输出应登记实际源的 SHA-256 和字节数，字段位置与类型由案例契约决定。
-
-## 验证保存后的最终文件
-
-```bash
-python3 scripts/verify_parse_pro.py --case /tmp/r01v4_test/example/input/case.json \
-  --result /tmp/r01v4_test/example/output/result.json --work-dir /tmp/r01v4_test/example/work
-```
-
-若最终输出还包括题目指定的 `tables.md`，增加 `--artifact tables.md` 同步验收。机器报告写在工作目录下的 `verify_report.json`，机械门禁通过时报告 `status="success"`，QA 提醒在 `warnings[]`。更改最终文件并保存后再次运行验证。
-
-在 Harbor 中，先读 `/input/task.md` 和实际 `/input/case.json`，用 `/app/work` 保存工作文件，用 `/app/output` 保存实际交付，详情见 [Skill](../SKILL.md)。
+验收报告写入 `$demo/work/verify_report.json`。需要交付表格附件的真实案例可在保存附件后增加 `--artifact tables.md`。在 Harbor 中使用实际 `/input`，底稿写 `/app/work`，交付写 `/app/output`。

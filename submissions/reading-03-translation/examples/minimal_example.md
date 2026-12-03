@@ -177,6 +177,8 @@ python3 "$skill_dir/scripts/verify_translation_pro.py" --case-json "$DEMO_DIR/in
 
 source_outline.json 包含同一来源的三个连续 ID，分别定位第 1、3、5–7 行。来源 SHA-256 和字节数由实际文件计算。第 2 个单元的保护标记包括 2.50 mg、[4] 和公式。第 3 个单元的表体维持原行列布局。
 
+换成自己的 PDF 时可直接沿用解析命令。默认 `--auto-ocr` 只在低文字页触发，`--no-auto-ocr` 可关闭。查看 Markdown 单元旁的 `[p.N]`、`bbox` 和 `extraction=ocr`，并在索引中复核词框。若单元标注 `continues_to`，按该 ID 找后段，再用后段的 `continues_from` 验证回指。各侧保留自己的页码与 ID。本示例输入是 Markdown，其锚点为行号。
+
 另外两份工作区产物显示取自案例的目标语向和顶层必填键，以及按标题及后续单元排列的批次。门禁报告应为以下结构。译稿实际覆盖和原文核对完成后，result.json 的 status 为 success。术语与句义仍应由真实案例的译者回源确认。
 
 ~~~json

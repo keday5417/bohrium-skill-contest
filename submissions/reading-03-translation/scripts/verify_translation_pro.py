@@ -8,6 +8,7 @@ import sys
 from urllib.parse import unquote, urlsplit
 BAD_TEXT = re.compile(r"[\x00\uFFFD\uE000-\uF8FF\ud800-\udfff\U000F0000-\U000FFFFD"
                       r"\U00100000-\U0010FFFD]|\(cid:\s*\d+\)", re.I)
+INVALID_TEXT = re.compile(r"[\x00\uFFFD\ud800-\udfff]")
 FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
 LABEL = re.compile(r"(?:(?<![A-Za-z0-9])(Fig(?:ure)?\.?|Table|Eq(?:uation)?\.?)\s*|([图表式])\s*)"
                    r"(\(?[A-Z]?\d+(?:[.-]\d+)*[a-z]?\)?)", re.I)
@@ -136,8 +137,8 @@ def contract(value, spec, fail, warn, path="$", schema=False, direct=False, dept
     if "minItems" in rules:
         minimum = rules["minItems"]
         check(minimum >= 0, "definition", "minItems cannot be negative")
-        if isinstance(value, list) and len(value) < minimum:
-            warn("contract_minItems", f"Expected an array with at least {minimum} items", path=path)
+        if isinstance(value, list):
+            check(len(value) >= minimum, "minItems", f"Expected an array with at least {minimum} items")
     for clause in rules.get("allOf", []):
         contract(value, clause, fail, warn, path, True, depth=depth)
     if isinstance(value, list) and "items" in rules:
@@ -265,11 +266,20 @@ def verify(args):
     def sink(level):
         return lambda code, detail, **loc: report[level].append(issue(code, detail, **loc))
     fail, warn = sink("errors"), sink("warnings")
+    def check_text(strings, path):
+        suspect = False
+        for value in strings:
+            if INVALID_TEXT.search(value):
+                fail("output_garbled", "Replacement character, NUL or unpaired surrogate", path=str(path))
+                return
+            suspect = suspect or bool(BAD_TEXT.search(value))
+        if suspect:
+            warn("glyph_review", "Review private-use or CID glyph against the original", path=str(path))
     def load(path, sink=fail, object_only=True):
         try:
             value = read_json(path)
-            if sink is fail and any(BAD_TEXT.search(s) for s in string_values(value)):
-                fail("output_garbled", "Replacement, private-use, surrogate or CID glyph", path=str(path))
+            if sink is fail:
+                check_text(string_values(value), path)
             if object_only and not isinstance(value, dict):
                 raise ValueError("Expected a JSON object")
             return value
@@ -315,8 +325,7 @@ def verify(args):
             if suffix not in {".md", ".txt", ".tex", ".xml", ".tsv", ".csv"}:
                 continue
             body = path.read_text(encoding="utf-8-sig")
-            if BAD_TEXT.search(body):
-                fail("output_garbled", "Replacement, private-use, surrogate or CID glyph", path=str(path))
+            check_text((body,), path)
             if suffix == ".md":
                 rows, visible, fence = sections(body, warn)
                 if fence:

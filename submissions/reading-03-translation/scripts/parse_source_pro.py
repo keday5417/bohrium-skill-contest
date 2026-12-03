@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from io import BytesIO
 import hashlib
 import json
@@ -26,13 +27,14 @@ MATERIALS = set("materials documents document files artifacts attachments source
 LOCATORS = ("path", "file", "local_path", "absolute_path", "relative_path", "filepath", "file_path",
             "mount_path", "pdf_path", "pdf_paths", "uri", "url")
 HEADING = re.compile(r"^(?:#{1,6}\s+|\\(?:sub)*section\*?\{|(?:\d+(?:\.\d+)*[. ]+)"
-                     r"(?=[A-Z][A-Za-z -]{2,70}$)|(?=(?:Abstract|Introduction|Methods|Results|"
+                     r"(?=(?-i:[A-Z])[A-Za-z -]{2,70}$)|(?=(?:Abstract|Introduction|Methods|Results|"
                      r"Discussion|Conclusions?|References|摘要|引言|方法|结果|讨论|结论|参考文献)$))", re.I)
 CAPTION = re.compile(r"^(?:Fig(?:ure)?\.?|Table|图|表)\s*[A-Z]?\d+", re.I)
 VERSION = re.compile(r"^.{0,35}(?:arXiv:|preprint|accepted manuscript|version of record|dissertation|预印本).{0,130}$", re.I | re.M)
 WORK = Path("/app/work")
 INPUT = Path("/input")
 OUTPUT = Path("/app/output")
+RENDER_DPI = 175
 WORK_FILES = {"source_outline.json", "clean_source_units.md", "contract_summary.json",
               "terminology_and_chunks.md", "verify_report.json"}
 def read_json(path, raw=None, parse_number=None):
@@ -84,11 +86,11 @@ def materials(args, case, issues):
     root = args.case_json.resolve().parent if args.case_json else Path.cwd()
     excluded = {p.resolve() for p in (args.case_json, root / "task.md") if p}
     def valid(p):
-        return (p.suffix.lower() in SUFFIXES and not protected_path(p, OUTPUT)
+        return (p.suffix.lower() in SUFFIXES
                 and p not in excluded and not (p.parent == args.work_dir and p.name in WORK_FILES) and p.is_file())
     declared = [(str(p.absolute()), None) for p in args.input] or list(declarations(case))
     if not declared:
-        return {p.resolve(): None for p in sorted(root.rglob("*")) if valid(p.resolve()) and
+        return {p.resolve(): None for p in sorted(root.rglob("*")) if not protected_path(p, OUTPUT) and valid(p.resolve()) and
                 not (args.work_dir != root and args.work_dir.is_relative_to(root)
                      and p.resolve().is_relative_to(args.work_dir)) and
                 not any(part.startswith(".") for part in p.relative_to(root).parts)}
@@ -97,8 +99,8 @@ def materials(args, case, issues):
         try:
             uri = urlsplit(locator) if isinstance(locator, str) and (locator.startswith("file:") or "://" in locator) else None
             p = (root / (unquote(uri.path) if uri and uri.scheme == "file" and uri.netloc in ("", "localhost")
-                         and not uri.query and not uri.fragment else locator)).resolve()
-            if not valid(p):
+                        and not uri.query and not uri.fragment else locator))
+            if protected_path(p, OUTPUT) or not valid(p := p.resolve()):
                 raise ValueError("No supported material at the exact input path")
             found.setdefault(p, sid if isinstance(sid, str) and sid.strip() else None)
         except (ValueError, OSError, RuntimeError, TypeError) as exc:
@@ -114,10 +116,14 @@ class Box:
     kind: str = "text"
     block: int = -1
     size: float = 0
-def order(boxes, left, right):
+    column: int = 0
+    band: int = 0
+    words: list = None
+def order(boxes, left, right, height):
     width, midpoint = right - left, (right + left) / 2
     key = lambda box: (round(box.y0 / 2), box.x0, box.y0)
-    body = [b for b in boxes if b.kind == "text"]
+    folios = [b for b in boxes if is_folio(b, height)]
+    body = [b for b in boxes if b.kind == "text" and b not in folios]
     candidates = []
     for n in range(10, 31):
         cut = left + width * n / 40
@@ -128,16 +134,18 @@ def order(boxes, left, right):
     if not candidates:
         return sorted(boxes, key=key)
     cut = max(candidates)[-1]
-    spanning = [b for b in boxes if b.x0 < cut < b.x1]
+    spanning = [b for b in boxes if b.x0 < cut < b.x1 or b in folios]
     spanning_tables = [b for b in spanning if b.kind.startswith("table")]
     spanning.extend(b for b in boxes if b not in spanning and re.match(r"^(?:Table|表)\s*[A-Z]?\d+", b.text, re.I)
                     and any(0 <= table.y0 - b.y1 <= width * .07 for table in spanning_tables))
     spans, bands = sorted(spanning, key=key), defaultdict(list)
     for box in boxes:
         if box not in spanning:
-            bands[sum(span.y0 <= box.y0 for span in spans), box.x0 >= cut].append(box)
+            box.band = sum(span.y0 <= box.y0 for span in spans)
+            box.column = 2 if box.x0 >= cut else 1
+            bands[box.band, box.column].append(box)
     return [box for i, span in enumerate([*spans, None]) for group in
-            (sorted(bands[i, False], key=key), sorted(bands[i, True], key=key), [span] if span else []) for box in group]
+            (sorted(bands[i, 1], key=key), sorted(bands[i, 2], key=key), [span] if span else []) for box in group]
 def line_runs(words, width, block=-1):
     runs = []
     for x0, y0, x1, y1, text in sorted(words):
@@ -167,8 +175,10 @@ def fitz_pages(raw):
                     if spans:
                         value = "".join((" " if n and s["bbox"][0] - spans[n-1]["bbox"][2] > 1.5 else "")
                                         + s["text"] for n, s in enumerate(spans)).strip()
-                        boxes.append(Box(*line["bbox"], value, block=i, size=max(s["size"] for s in spans)))
-            yield page.rect.width, boxes, native_tables(page)
+                        bounds = fitz.Rect(line["bbox"]) * page.rotation_matrix
+                        boxes.append(Box(*bounds, value, block=i, size=max(s["size"] for s in spans)))
+            tables = [(tuple(fitz.Rect(bounds) * page.rotation_matrix), rows) for bounds, rows in native_tables(page)]
+            yield page.rect.width, page.rect.height, boxes, tables
 def plumber_pages(raw):
     import pdfplumber
     with pdfplumber.open(BytesIO(raw)) as doc:
@@ -176,7 +186,7 @@ def plumber_pages(raw):
             rows = defaultdict(list)
             for word in page.extract_words():
                 rows[round(word["top"] / 3)].append(tuple(word[k] for k in ("x0", "top", "x1", "bottom", "text")))
-            yield page.width, [b for row in rows.values() for b in line_runs(row, page.width)], native_tables(page)
+            yield page.width, page.height, [b for row in rows.values() for b in line_runs(row, page.width)], native_tables(page)
 def run_tool(*args, raw, timeout=35):
     run = subprocess.run(args, input=raw, capture_output=True, timeout=timeout, check=False)
     run.check_returncode()
@@ -192,14 +202,14 @@ def poppler_pages(raw):
                         words = [(*map(float, (w.get(k) for k in ("xMin", "yMin", "xMax", "yMax"))), w.text or "")
                                  for w in line.findall("{*}word")]
                         boxes.extend(line_runs(words, width, i))
-                yield width, boxes, []
+                yield width, float(page.get("height")), boxes, []
             return
     except (ET.ParseError, ValueError, subprocess.CalledProcessError):
         pass
     text = run_tool("pdftotext", "-enc", "UTF-8", "-layout", "-", "-", raw=raw).decode("utf-8")
     for page in text.removesuffix("\f").split("\f"):
         lines = page.splitlines()
-        yield max(1, max(map(len, lines), default=0)), [
+        yield max(1, max(map(len, lines), default=0)), None, [
             Box(m.start(), y * 3, m.end(), y * 3 + 2, m[0])
             for y, line in enumerate(lines) for m in re.finditer(r"\S+(?: {1,2}\S+)*", line)], []
 def markdown_table(rows):
@@ -231,7 +241,9 @@ def tables_in(boxes, tables, width):
         if len(grid) >= 2:
             cells = [b for row in grid for b in row]
             bounds = (min(b.x0 for b in cells), min(b.y0 for b in cells), max(b.x1 for b in cells), max(b.y1 for b in cells))
-            boxes = [b for b in boxes if b not in cells] + [Box(*bounds, markdown_table([[b.text for b in row] for row in grid]), "table_candidate")]
+            words = [word for b in cells for word in (b.words or [])]
+            boxes = [b for b in boxes if b not in cells] + [Box(
+                *bounds, markdown_table([[b.text for b in row] for row in grid]), "table_candidate", words=words)]
     return boxes
 def structured(node, anchor=""):
     if isinstance(node, ET.Element):
@@ -273,16 +285,130 @@ def plaintext(raw):
             pending.append((n, line))
             if marker and (not fence or marker[1].startswith(fence) and not marker[2].strip()):
                 fence = None if fence else marker[1]
-def render(raw, page):
-    if shutil.which("pdftoppm"):
-        png = run_tool("pdftoppm", "-f", str(page), "-l", str(page), "-r", "175", "-png", "-singlefile", "-", raw=raw)
+def render(raw, page, backend):
+    if backend != "pymupdf" and shutil.which("pdftoppm"):
+        png = run_tool("pdftoppm", "-f", str(page), "-l", str(page), "-r", str(RENDER_DPI),
+                       "-png", "-singlefile", "-", raw=raw)
     else:
         import fitz
         with fitz.open(stream=raw, filetype="pdf") as doc:
-            png = doc[page - 1].get_pixmap(matrix=fitz.Matrix(2.5, 2.5)).tobytes("png")
+            scale = RENDER_DPI / 72
+            png = doc[page - 1].get_pixmap(matrix=fitz.Matrix(scale, scale)).tobytes("png")
     if not png.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ValueError(f"No rendered image for page {page}")
     return png
+
+@lru_cache(maxsize=None)
+def ocr_language(requested):
+    if not shutil.which("tesseract"):
+        return None, "tesseract is unavailable on PATH"
+    try:
+        langs = set(run_tool("tesseract", "--list-langs", raw=b"", timeout=5).decode("utf-8").splitlines())
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    if requested:
+        if set(requested.split("+")) <= langs:
+            return requested, None
+        return None, f"Requested Tesseract language data unavailable: {requested}"
+    if {"eng", "chi_sim"} <= langs:
+        return "eng+chi_sim", None
+    if "eng" in langs:
+        return "eng", None
+    return None, "Tesseract language data for eng is unavailable"
+
+def ocr_lines(png, language):
+    pixels_w, pixels_h = (int.from_bytes(png[i:i + 4], "big") for i in (16, 20))
+    scale = 72 / RENDER_DPI
+    lines = defaultdict(list)
+    # The engine parameter also works with a tessdata directory containing only language models.
+    tsv = run_tool("tesseract", "stdin", "stdout", "-l", language, "-c", "tessedit_create_tsv=1", raw=png,
+                   timeout=25).decode("utf-8").splitlines()
+    if not tsv or not tsv[0].startswith("level\tpage_num\t"):
+        raise ValueError("Tesseract did not return a TSV word index")
+    for row in tsv[1:]:
+        columns = row.split("\t", 11)
+        if len(columns) != 12 or columns[0] != "5" or not columns[11].strip():
+            continue
+        x, y, w, h = map(int, columns[6:10])
+        if w > 0 and h > 0:
+            lines[tuple(columns[2:5])].append({"text": columns[11].strip(),
+                                              "bbox": [round(value * scale, 3) for value in (x, y, x + w, y + h)],
+                                              "confidence": float(columns[10])})
+    boxes = []
+    for block, words in lines.items():
+        x0, y0, x1, y1 = zip(*(word["bbox"] for word in words))
+        boxes.append(Box(min(x0), min(y0), max(x1), max(y1), " ".join(word["text"] for word in words),
+                         block=block[:2], words=words))
+    return pixels_w * scale, pixels_h * scale, boxes
+
+def text_quantity(boxes):
+    return sum(c.isalnum() for box in boxes for c in BAD_TEXT.sub("", box.text))
+
+def paragraph_groups(boxes, tables, width, height):
+    ordered = order(tables_in(boxes, tables, width), 0, width, height)
+    normal = next((b.size for b in ordered if b.size and len(b.text) > 60), 0)
+    groups = []
+    for b in ordered:
+        if b.kind == "text" and CAPTION.match(b.text):
+            b.kind = "caption"
+        elif b.kind == "text" and (HEADING.match(b.text) or normal and b.size >= normal * 1.22 and len(b.text) < 130):
+            b.kind = "heading"
+        prev = groups[-1][-1] if groups else None
+        if (prev and b.kind == prev.kind == "text" and (b.column, b.band) == (prev.column, prev.band)
+                and abs(b.x0 - prev.x0) <= max(2, width * .025)
+                and -3 <= b.y0 - prev.y1 <= max(2, (prev.y1 - prev.y0) * .55)
+                and (b.block == prev.block or not SENTENCE_END.search(prev.text))):
+            groups[-1].append(b)
+        else:
+            groups.append([b])
+    return groups
+
+SENTENCE_END = re.compile(r"[.!?。？！:：;；][\s\"'’”）)\]]*$")
+PAGE_NUMBER = re.compile(r"(?:[pP](?:age)?\.?\s*)?\d+(?:\s*/\s*\d+)?$")
+CONTINUATION_START = re.compile(r"(?:[a-z]{2}|[\u3400-\u9fff])")
+
+def is_folio(box, height):
+    return height and (box.y1 < height * .12 or box.y0 > height * .88) and PAGE_NUMBER.fullmatch(box.text)
+
+def continuation_language(tail, head):
+    return (tail.kind == head.kind == "text" and len(tail.text) >= 12 and not SENTENCE_END.search(tail.text)
+            and not BAD_TEXT.search(tail.text + head.text) and bool(CONTINUATION_START.match(head.text)))
+
+def page_edge(groups, height, *, first):
+    if not height:
+        return None
+    for group, loc in (groups if first else reversed(groups)):
+        box = group[0] if first else group[-1]
+        if len(group) == 1 and is_folio(box, height):
+            continue
+        near_edge = box.y0 <= height * .35 if first else box.y1 >= height * .65
+        if near_edge:
+            return box, loc
+        break
+    return None
+
+def mark_continuation(left, right, prefix):
+    left["continues_to"] = f"{prefix}-U{right['unit_number']:04d}"
+    right["continues_from"] = f"{prefix}-U{left['unit_number']:04d}"
+
+WRAP = re.compile(r"(?<![\w/\-\u00ad\u2010])([a-z]{2,})([-\u00ad\u2010])\n([a-z]{2,})(?![\w/\-\u00ad\u2010])")
+BOUND_SUFFIX = re.compile(r"(?:[as]?tions?|sions?|lations?|it(?:y|ies))$")
+
+def restore_wrapped_words(text, intact):
+    def join(match):
+        left, hyphen, right = match.groups()
+        combined = left + right
+        same_line_compounds = {left + "-" + right, left + "\u2010" + right}
+        line_start = text.rfind("\n", 0, match.start()) + 1
+        line_end = text.find("\n", match.end())
+        nearby = text[line_start:line_end if line_end != -1 else len(text)]
+        if any(marker in nearby for marker in ("$", "\\", "://", "doi:")):
+            return match[0]
+        if hyphen == "\u00ad" or (combined in intact and not same_line_compounds & intact and BOUND_SUFFIX.fullmatch(right)):
+            return combined
+        return match[0]
+    return WRAP.sub(join, text)
+
 def pdf_units(raw, source, args, note):
     layouts = []
     for backend, reader in (("pymupdf", fitz_pages), ("pdfplumber", plumber_pages), ("poppler", poppler_pages)):
@@ -299,9 +425,14 @@ def pdf_units(raw, source, args, note):
     if not pages:
         raise ValueError("No PDF text/layout backend is available or could open the PDF")
     source.update(total_pages=pages, scanned_pages=[], ocr_pages=[], rendered_pages={}, parsed_pages=[])
+    rotated = set()
     if source["backend"] == "poppler" and shutil.which("pdfinfo"):
         try:
-            count = re.search(rb"^Pages:\s+(\d+)", run_tool("pdfinfo", "-", raw=raw), re.M)
+            info = run_tool("pdfinfo", "-f", "1", "-l", str(pages), "-", raw=raw)
+            count = re.search(rb"^Pages:\s+(\d+)", info, re.M)
+            # Poppler bbox coordinates follow the displayed page, while XML dimensions are unrotated.
+            rotated = {int(n) for n, rotation in re.findall(rb"^Page\s+(\d+)\s+rot:\s+(-?\d+)", info, re.M)
+                       if int(rotation) % 180}
             if count and int(count[1]) != pages:
                 note("page_count_mismatch", "pdfinfo and text extraction disagree")
                 source["total_pages"] = int(count[1])
@@ -311,48 +442,91 @@ def pdf_units(raw, source, args, note):
     if max(last, max(args.render_pages, default=0)) > pages:
         note("page_out_of_range", f"Available extracted physical pages: 1–{pages}")
     source["parsed_pages"] = list(range(first, min(last, pages) + 1))
-    for number, (width, boxes, tables) in enumerate(layouts, 1):
+    fragments, previous_edge = [], None
+    for number, (width, height, boxes, tables) in enumerate(layouts, 1):
+        if height is not None and number in rotated:
+            width, height = height, width
         selected = first <= number <= last
-        scan = selected and sum(c.isalnum() for b in boxes for c in BAD_TEXT.sub("", b.text)) < 25
+        native_count = text_quantity(boxes) if selected else 0
+        scan = selected and native_count < 25
+        use_ocr = scan and args.auto_ocr
+        ocr_used = False
         if scan:
             source["scanned_pages"].append(number)
             note("low_text_page", "Inspect page image and any OCR transcription", page=number)
-        if number in args.render_pages or scan and args.ocr:
+        png = None
+        if number in args.render_pages or use_ocr:
             try:
-                png = render(raw, number)
+                png = render(raw, number, source["backend"])
                 filename = f"{source['prefix']}-p{number:04d}.png"
                 atomic_write(args.work_dir / filename, png)
                 source["rendered_pages"][str(number)] = filename
-                if scan and args.ocr:
-                    words = run_tool("tesseract", "stdin", "stdout", "-l", args.ocr_lang, raw=png, timeout=25).decode("utf-8").strip()
-                    if words and not BAD_TEXT.search(words):
+            except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                png = None
+                note("render_failed", str(exc), page=number)
+        if use_ocr and png:
+            language, unavailable = ocr_language(args.ocr_lang)
+            if unavailable:
+                note("ocr_unavailable", unavailable, page=number)
+            else:
+                try:
+                    ocr_w, ocr_h, recognized = ocr_lines(png, language)
+                    if text_quantity(recognized) > native_count:
+                        width, height, boxes, tables = ocr_w, ocr_h, recognized, []
+                        ocr_used = True
                         source["ocr_pages"].append(number)
-                        yield words, {"page": number, "paragraph": 1, "kind": "ocr"}
-                        continue
-                    note("ocr_empty_or_suspect", "No reliable text returned", page=number)
-            except Exception as exc:
-                note("render_or_ocr_failed", str(exc), page=number)
+                        source["ocr_language"] = language
+                        uncertain = sum(w["confidence"] < 70 or bool(BAD_TEXT.search(w["text"]))
+                                        for box in boxes for w in box.words)
+                        if uncertain:
+                            note("ocr_low_confidence", f"{uncertain} OCR word(s) below confidence 70 or with suspect glyphs",
+                                 page=number)
+                    else:
+                        note("ocr_no_text_gain", "OCR yielded no additional usable text. Kept the text layer.", page=number)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    note("ocr_failed", str(exc), page=number)
         if not selected:
             continue
-        ordered = order(tables_in(boxes, tables, width), 0, width)
-        normal = next((b.size for b in ordered if b.size and len(b.text) > 60), 0)
-        groups = []
-        for b in ordered:
-            if b.kind == "text" and CAPTION.match(b.text):
-                b.kind = "caption"
-            elif b.kind == "text" and (HEADING.match(b.text) or normal and b.size >= normal * 1.22 and len(b.text) < 130):
-                b.kind = "heading"
-            prev = groups[-1][-1] if groups else None
-            if (prev and b.kind == prev.kind == "text" and abs(b.x0 - prev.x0) <= max(2, width * .025)
-                    and -3 <= b.y0 - prev.y1 <= max(2, (prev.y1 - prev.y0) * .55)
-                    and (b.block == prev.block or not re.search(r"[.!?。？！]$", prev.text))):
-                groups[-1].append(b)
-            else:
-                groups.append([b])
+        groups = paragraph_groups(boxes, tables, width, height)
+        if height is None and groups:
+            note("pdf_bbox_unavailable", "Text layout recovered without page coordinates", page=number)
+        anchored = []
         for n, group in enumerate(groups, 1):
-            b = group[0]
-            bounds = [min(z.x0 for z in group), b.y0, max(z.x1 for z in group), max(z.y1 for z in group)]
-            yield "\n".join(z.text for z in group), {"page": number, "paragraph": n, "kind": b.kind, "bbox": bounds}
+            head = group[0]
+            loc = {"page": number, "paragraph": n, "kind": head.kind, "unit_number": len(fragments) + 1}
+            if height is not None:
+                loc["bbox"] = [min(b.x0 for b in group), min(b.y0 for b in group),
+                               max(b.x1 for b in group), max(b.y1 for b in group)]
+            if ocr_used:
+                loc["extraction"] = "ocr"
+                loc["word_boxes"] = [word for box in group for word in (box.words or [])]
+                if head.kind == "text":
+                    loc["kind"] = "ocr"
+            if anchored and height is not None:
+                left_group, left_loc = anchored[-1]
+                tail = left_group[-1]
+                if (tail.column == 1 and head.column == 2 and tail.band == head.band and head.y0 < tail.y0
+                        and continuation_language(tail, head)):
+                    mark_continuation(left_loc, loc, source["prefix"])
+            fragments.append(("\n".join(b.text for b in group), loc))
+            anchored.append((group, loc))
+        first_edge = page_edge(anchored, height, first=True)
+        if previous_edge and first_edge:
+            tail, left_loc = previous_edge
+            head, right_loc = first_edge
+            if left_loc["page"] + 1 == number and continuation_language(tail, head):
+                mark_continuation(left_loc, right_loc, source["prefix"])
+        previous_edge = page_edge(anchored, height, first=False)
+    intact = {match[0] for body, loc in fragments if loc["kind"] == "text"
+              for match in re.finditer(r"(?<!\w)[A-Za-z0-9]+(?:[-\u2010][A-Za-z0-9]+)*(?!\w)", body)}
+    for raw_text, loc in fragments:
+        text = raw_text
+        del loc["unit_number"]
+        if loc["kind"] == "text" and "bbox" in loc:
+            text = restore_wrapped_words(raw_text, intact)
+            if text != raw_text:
+                loc["source_text_raw"] = raw_text
+        yield text, loc
 def page_range(value):
     match = re.fullmatch(r"([1-9]\d*)(?:-([1-9]\d*))?", value)
     if not match or not 0 <= int(match[2] or match[1]) - int(match[1]) <= 2000:
@@ -404,9 +578,6 @@ def terminology(units, limit=40):
     counts, first, definitions = Counter(), {}, {}
     for unit in units:
         uid, body = unit["unit_id"], unit["source_text"]
-        # Join only discretionary hyphens for term matching. Leave the indexed source intact.
-        if unit["anchor"].get("page"):
-            body = re.sub(r"(?<=\w)\u00ad\n(?=\w)", "", body)
         for part in re.split(r"(?<=[.!?。！？])\s+|\n\s*\n", body):
             sentence = " ".join(part.split())
             for match in ACRONYM.finditer(sentence):
@@ -501,8 +672,11 @@ def main():
     parser.add_argument("--work-dir", type=Path, default=WORK)
     for option in ("--pages", "--render-pages"):
         parser.add_argument(option, type=page_range)
-    parser.add_argument("--ocr", action="store_true")
-    parser.add_argument("--ocr-lang", default="eng")
+    ocr = parser.add_mutually_exclusive_group()
+    ocr.add_argument("--auto-ocr", "--ocr", action="store_true", default=True,
+                     help="OCR selected low-text PDF pages when available (default)")
+    ocr.add_argument("--no-auto-ocr", dest="auto_ocr", action="store_false")
+    parser.add_argument("--ocr-lang", help="Override automatic Tesseract language selection")
     args = parser.parse_args()
     if not args.case_json and not args.input:
         args.case_json = next((p for p in (INPUT / "case.json", Path("case.json")) if p.is_file()), INPUT / "case.json")
@@ -511,7 +685,7 @@ def main():
         parser.error("Work directory must be outside /app/output and /input")
     if args.case_json and protected_path(args.case_json, OUTPUT):
         parser.error("Case input must be outside /app/output")
-    if args.ocr and not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", args.ocr_lang):
+    if args.auto_ocr and args.ocr_lang is not None and not re.fullmatch(r"[A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*", args.ocr_lang):
         parser.error("Expected Tesseract language codes joined by +")
     args.work_dir = work
     args.render_pages = set(range(args.render_pages[0], args.render_pages[1] + 1)) if args.render_pages else set()
@@ -546,7 +720,8 @@ def main():
                 if BAD_TEXT.search(body):
                     note("source_text_suspect", "Inspect original glyphs", unit_id=uid)
                 source["version_clues"].extend(sorted(set(VERSION.findall(body)) - set(source["version_clues"])))
-                units.append(dict(unit_id=uid, source_id=sid, anchor={"source_id": sid, **loc}, source_text=body,
+                extra = {key: loc.pop(key) for key in ("continues_from", "continues_to", "source_text_raw") if key in loc}
+                units.append(dict(unit_id=uid, source_id=sid, anchor={"source_id": sid, **loc}, source_text=body, **extra,
                                   protected=[dict(kind=k, token=t, count=n) for (k, t), n in protected(body).items()]))
         except Exception as exc:
             note("material_unreadable", str(exc), path=str(path))
@@ -555,9 +730,15 @@ def main():
                output_contract=case.get("output_contract", {}), output_files=summary["declared_output_files"],
                term_candidates=terms)
     atomic_json(work / "source_outline.json", out)
-    headings = [f"[p.{a['page']}] ¶{a['paragraph']}" if "page" in a else json.dumps(a, ensure_ascii=False)
-                for a in (u["anchor"] for u in units)]
-    md = "\n\n".join(f"## {u['unit_id']} {loc}\n\n{u['source_text']}" for u, loc in zip(units, headings))
+    sections = []
+    for unit in units:
+        anchor = unit["anchor"]
+        location = f"[p.{anchor['page']}] ¶{anchor['paragraph']}" if "page" in anchor else json.dumps(anchor, ensure_ascii=False)
+        metadata = [f"{key}={container[key]}" for container, key in
+                    ((anchor, "bbox"), (anchor, "extraction"), (unit, "continues_from"), (unit, "continues_to")) if key in container]
+        details = "\n\n" + " · ".join(f"`{item}`" for item in metadata) if metadata else ""
+        sections.append(f"## {unit['unit_id']} {location}{details}\n\n{unit['source_text']}")
+    md = "\n\n".join(sections)
     atomic_write(work / "clean_source_units.md", md.encode("utf-8", "backslashreplace"))
     atomic_json(work / "contract_summary.json", summary)
     atomic_write(work / "terminology_and_chunks.md", guide(units, terms).encode("utf-8", "backslashreplace"))

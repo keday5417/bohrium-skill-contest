@@ -27,6 +27,10 @@
 
 ## 从句对齐练习
 
+先按单元的 `continues_from` 和 `continues_to` 找前后片段，沿 `[p.N]` 与 `bbox` 确认栏末、下一栏或下一页的物理位置。逐一排除新节开头、重复页眉、题注与脚注。将续句按完整语义理解，原译对照沿用两侧 ID，在依据中互引。若没有续接提示，仍要检查任务范围的每个栏尾和页边。
+
+原生文字层中已恢复的折行词可由 `source_text_raw` 追回抽取时的连字符和换行。含糊的连字与跨单元断词保留到人工回查。默认 `--auto-ocr` 对低文字页尝试备援，`extraction: "ocr"` 标记转写，`word_boxes` 和页图用于核对低置信字形。OCR 页中的公式或表格先确认原图结构与数据归属再翻译。
+
 “An increase was not observed in the control group under condition C.” 可译“在条件 C 下，对照组未观察到升高。”先定位组别和实验条件，再将观测否定附在“观察到升高”。如果原句有 “significantly”，需区别“未观察到显著升高”与“未观察到升高”。译法依据引用否定谓语、条件短语和组名。
 
 “The signal may decrease only after calibration.” 可译“仅在校准后，信号才可能降低。”若上下文中的 only 限定时间，时间范围留在“仅”之后。原文可能性留作“可能”，并按语境说明 decrease 指绝对读数还是相对基线变化。中文改序后重新核对 “may” 的作用域。

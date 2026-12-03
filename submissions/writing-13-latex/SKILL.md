@@ -1,165 +1,118 @@
 ---
 name: latex-authoring-compiler
-description: 适配期刊或学位 LaTeX 模板，精修多行公式、三线表和宽表，定位级联编译报错并验证可编辑交付。
+description: 依据原始材料生成或精修可编辑 LaTeX，适配期刊、会议及学位模板，核对公式、表格与引用，定位编译根因并交付可复现的源码和 PDF。
 ---
-# LaTeX 写作与编译 v4
 
-## Harbor 四步节拍
+# LaTeX 写作与编译
 
-在 64 次模型请求、900 秒内完成。工作在 `/app/work`，最终产物在 `/app/output`。
+读 `/input/task.md`、`/input/case.json` 和实际材料。确认写作动作、指定模板、输出路径和原始 `output_contract`。在 `/app/work` 内准备草稿，先保存可用的阶段稿及如实标注的结果，再按 64 次请求、900 秒预算增量完善。
 
-1. 读取 `/input/case.json`、`/input/task.md` 和实际材料。运行一次构建器，先看 `contract_summary.json` 与 `build_manifest.json` 的首轮根因。省略 `--source` 时从案例文件所在目录选入口，有多个工程入口时显式传 `--source` 和 `--main-tex`。无引擎时用 `static_diagnostics` 和依赖索引继续编辑。
-   ~~~sh
-   python3 /skills/weekly-skill/scripts/latex_toolkit_pro.py
-   ~~~
-2. 按模板、公式、表格、引用和编译根因分组修复。边修边保存可编辑阶段稿和实际状态。数字、公式、图表、引文和关键论断定位至来源文件及行、页或单元格。记录材料缺失、来源冲突与待确认项。
-3. 对最终修改重新构建并打开 PDF/PNG。按案例命名将可编辑 `.tex` 工程、已验证的 PDF 和实际要求的其他产物放入 `/app/output`。由 Agent 写入 `result.json`，保留原 `case_id`、`output_contract` 所要求的字段、`status`、`sources`、`uncertainty` 和 `change_records`。可交付范围和状态必须匹配真实证据。
-4. 保存后执行验证器。修复 `errors[]` 并重验，逐项复核 `warnings[]`。报告 `status="success"` 表示硬门禁通过。只有核实内容、模板、构建及交付契约后，Agent 才将结果本身标为成功。
-   ~~~sh
-   python3 /skills/weekly-skill/scripts/verify_latex_pro.py
-   ~~~
+先运行 `PYTHONDONTWRITEBYTECODE=1 python3 /skills/weekly-skill/scripts/latex_toolkit_pro.py`。从 `/app/work/compile_diagnostics.md` 取首批独立根因，从 `build_manifest.json` 查源指纹、依赖、轮次和 PDF 检查。入口有歧义时用 `--source` 和 `--main-tex`。按缺类或缺包 → 环境与括号 → 跨栏公式与宽表 → 文献后端及交叉引用的顺序收敛。修改实际稿件后重编译，最终运行加 `--pdf-stdout`，由调用方把该次 PDF 保存到工作区。
 
-构建器可从保护目录读取实际案例材料，构建报告与预览写入工作区。选择预览目录时同样避开输入与交付目录。独立运行可用可写工作路径以及显式案例文件。需要交付的预览由 Agent 从工作区复制，路径按案例约定写入结果。输出结构、工具要求和状态详见 [运行说明](README.md)。
+将可编辑工程、已经核对的 PDF 和案例要求的配套产物交付到 `/app/output`。写好结果后运行 `PYTHONDONTWRITEBYTECODE=1 python3 /skills/weekly-skill/scripts/verify_latex_pro.py`。命令、状态与路径覆盖见 [运行说明](README.md)。
 
-## 期刊、会议和学位模板适配
+## 迁移模板并固定出处
 
-- 先确定是完整工程、独立稿件还是公式/表格片段。查主文件的文档类、开文档位置、前置页、相对输入、图件和参考库。多个入口时以任务规定为准，用 --main-tex 指定。只有片段时记录预期宿主和原行号。
-- 目录输入保留项目结构。直接传单文件可追踪静态依赖。片段宿主位于隔离工作区，原片段可重新插回模板。需要重现宿主宏时给出来自实际模板的 --host-preamble。
-- 从 `build_manifest.json` 的 `source_files`、`dependencies`、`engine`、`backend` 和 `commands` 核对入口与构建配置。用 `build_dir`、日志路径和行号定位原始证据。遇到模板冲突时查对应排版范式。[排版与诊断范式](references/latex_rubric_and_patterns.md)
+- 先确定输入是完整工程、单稿还是片段。从题目指定的类和可编译样稿找根文件、前置页、图件目录、引用后端和附录入口。目录即构建上下文，多入口时选择任务指定的主文件。只有片段时用 `--fragment-mode` 和来自实际模板的 `--host-preamble` 做局部诊断。
+- 给每条关键论断、数值、符号、图表和引文留实物锚点。源稿指文件和行，原文 PDF 指物理页及表图编号，数据指列、行键和单位。引用同名实验或不同稿件版本时先对齐版本、对象与统计单位。材料冲突按证据记录两处位置和受影响的交付项。
+- 在类文件和官方样稿中核对类选项、匿名或终稿模式、字号、纸张、栏数和封面顺序。先编通模板最小样稿，再迁入内容。将类标识、`\ProvidesClass` 版本、指定引擎和本地配套文件绑定到同一基线。只有成品 PDF 时，把可测的版式与待取得的原生模板分别落实到记录。
+- 根据类原生接口填标题、作者、机构、通信和脚注。检查作者次序、单位上标、通讯符号和邮件所属人。常规 article 把摘要放在 `\maketitle` 之后，部分会议类先收集摘要、关键词或版权信息再生成首页。沿样稿的顺序生成首页并回看脚注、匿名信息、双栏起点和摘要是否落在预期位置。
+- 把正文按章节迁入，保留旧源定位并先沿用原有标签。更新标题、短标题与目录时检查书签和页眉。进入 `\appendix` 后复核节、图、表、公式计数器及正文引用。声明、致谢、参考文献和作者信息按类的钩子排布。
+- 包选项冲突时先定位类和导言区的首次加载点。能用类选项时从类接口配置，允许传包选项时把 `\PassOptionsToPackage{选项}{包}` 放到首次加载前。类中已设置的版芯、字体、标题与链接样式由其公共接口控制。对新宏用稿件专用名称和局部分组，查看最终链接、书签与字体。
+- 区分输入编码、数学字体、正文 CJK 字体和 PDF 字体映射。传统英文稿先按模板用 pdfLaTeX。出现 `xeCJK`、`\setCJKmainfont` 或指定系统字体时核实 XeLaTeX 路径和字库。Unicode 类依文档允许的引擎执行。记录字体家族或文件、字体版本及合法的替换条件，切换引擎后核对字形和断行。
+- 依赖文件保留真实相对布局，检查文件名大小写、路径中的空格及子文档入口所处目录。将 `.tex`、所需 `.bib`、允许随稿分发的类或宏包、图件及其源定位一起交付。编译和归档使用同一套相对路径。
 
-### 校对模板要求与迁移结果
+## 多行数学、编号与语义
 
-- 先从样稿和 .cls 提炼版式约束。记录类选项、单/双栏、匿名模式、作者和单位接口、摘要位置、关键词、参考文献驱动、附录与声明位置。
-- 将模板版本绑定源码或样稿指纹。用模板声明、字体配置和构建指令确定引擎。显式指定的引擎优先于自动探测。移植前先运行类自带的最小示例，确认空模板能产生 PDF。
-- 逐组迁入标题、作者单位、摘要、正文、浮动体、参考文献、附录。每组结束复编译一次。类有原生接口时按示例调用，尤其检查 \maketitle 前后的摘要、通讯作者和篇题顺序。
-- 核对作者排序、单位编号、电子邮件字段、ORCID 或匿名标识。材料缺失时在 uncertainty 中说明；只保留模板与任务允许的空位或占位符。
-- 在模板已经加载宏包时，到类文件找首个加载点，核对选项能否兼容。确需预传的选项放在第一次加载之前。重名命令先换为局部、专用名称，避免改动公共命令的其他调用。
-- 图表标题与 \label 跟随实际计数器。检查 \appendix 的编号、图表清单、声明顺序、图件路径和双栏跨栏权限。宽度优先取当前位置的 \linewidth。
-- 有要求时用当前模板指定的 \bibliographystyle 或 biblatex 选项。检查所有引用键、引用位置、参考条目、样式与最终编号。保留要求提交的 .bib 和合法配套文件。
-- 类或字体缺失时按依赖图核实实际文件、版本、大小写与加载位置。可做通用宿主的诊断性试编译，并记录它仅验证的范围。验收仍以指定模板编译证据为准。
-- 将可编辑 .tex 与合法依赖交付到案例指定路径。源码与诊断区分源文件和构建中间件。不要把临时片段宿主当作稿件内容。
+- 先抄全原式的左右项、关系符、取值域、单位与定义位置。复核负号、分母作用域、指数、微分、下标花括号及条件取等。拆行之前确定同一长式中哪些行共用一个编号，正文需要直接指向哪些行。每条数学内容的改动在 `change_records` 记录原式位置和理由。
+- 多个可单独引用的关系用 amsmath 的 `align`，通常把 `&` 放在关系符前。长推导共用一号用 `equation` 配 `split`，内嵌子对齐块用 `aligned`。单式无共享对齐点可用 `multline`。外层显示数学由当前环境负责。用 `\notag` 控制未引用的中间行并回查旧标签。
+- 续行优先选外层等号或加减号。必要时用 `{}+` 恢复二元运算符间距。用 `cases` 对齐表达式和条件，以 `\text{...}` 排文字；核对分段区间、空缺和重叠。按源式意义选择 `\cdot`、相邻乘积、点乘和矩阵乘法。
+- `\left` 与 `\right` 在同一数学组内成对。长式跨行时可用对应的 `\bigl`、`\bigr`，或使用成对的不可见点定界符完成各行。将 `aligned` 放入一对外部括号时，复查内部符号、分式高度与外部编号在栏内的位置。
+- 数学变量和变量性下标通常用斜体。名称性下标视规范选 `\mathrm` 或 `\text`，函数名用 `\log`、`\sin` 或 `\operatorname`。量和单位采用模板指定的 siunitx 接口或正体单位，核对数值与单位间距。向量、矩阵、转置、差分、常数和微分按学科及模板的符号约定逐处对照。
+- 用 `\eqref{eq:...}` 引公式，以组标签和行标签区分 `subequations` 的父号与子号。迁移完成后从正文实际引用跳到对应式，核对改页或改节后编号及附录前缀。标签放在计数器已生效的位置，避免从无编号的行引用来自上一式的号。
 
-- 将模板提供的页面尺寸、字号、页边距和栏距与实际 PDF 比较。模板使用原生钩子时优先走原生选项。
-- 检查实际图件大小、图中文字、宽度参数和标题标点。区分跨双栏图件与单栏图件，观察分页后是否仍与首次引用相邻。
-- 对文件名和引用路径检查大小写。移动根文件后查每条相对输入路径、图件搜索前缀及 BibTeX 样式文件。
-- 发现只有 PDF 样稿时，记录能够直接观察的版式；来源不含类文件时把准确模板复现列为待确认项。
+~~~latex
+\begin{equation}\label{eq:balance}
+  \begin{split}
+    z &= x-y \\
+      &= 3-1 .
+  \end{split}
+\end{equation}
+~~~
 
-## 多行公式、对齐、编号与字形
+- 双栏公式在所在列的 `\linewidth` 上检查最长行、分式、编号和行间标点。若公式只在单栏预览通过，打开双栏最终页核对等号、括号边界和编号留白。模板提供跨栏数学环境时核对适用版位和编号，裁切或字体过小则继续按语义拆分。
 
-- 为每个公式确定左式、运算符、右式、变量定义、单位、取值域、条件及引用编号。迁移前锁定这些要素，并在改动记录中定位源公式与目标行。
-- 多个需要各自引用的等式用 align，把 & 放在关系符前。一条长推导跨行且共享一号用 equation 加 split。嵌在外层显示式中的局部对齐用 aligned。单条长式无需共同对齐点时考虑 multline。
-- 对齐点应表达数学关系。延续行显式提供等式或运算符的正确间距，例如 \mathrel{} 或 {}+。每行标签与计数器绑定清楚，使用 \notag 时同步核对引用。
-- 避免在 \[...\] 内再嵌入 align，或在数学环境中叠加行内 $。用 \text{...} 表示条件说明，用 cases 表示分段分支，并逐行检查条件方向和等号。
-- 用 \eqref 生成括号编号，校对正文指向、公式旁的符号定义、跨节或附录引用及 subequations 的父子号。任何重编号都核对正文、图注和表注。
-- 按期刊对量和单位的规范处理正斜体。变量及变量性下标通常用数学斜体，描述性标签用 \mathrm 或 \text，函数用 \sin 或 \operatorname，单位用已加载的 siunitx 或模板要求的正体写法。
-- 区分增量和微分、样本标签和索引、向量与标量、转置与指数、算子与普通乘积。模板对 \mathrm{d}、常数 e、i、粗体和希腊字母有指定时从其规范，并保留物理意义。
-- 对比符号表和正文首定义。重点检查负号、上下标括号、绝对值与范数、区间闭开、重复变量以及多行拆分前后运算优先级。数值、符号或条件变更逐条绑定来源。
-- 检查公式在实际栏宽内的行尾、编号碰撞与字号。可在关系符或主加减处分行。改稿后用 PDF 页码和公式标签复核，不能仅凭文本提取判定数学字形正确。
+## 三线表、宽表与浮动体
 
-- 重读拆分点附近的分母、根号覆盖与正负号。\left 和 \right 必须在同一数学组配对，跨行用匹配的固定尺寸 \bigl/\bigr，或按各行语义配成 \left(...\right. 与 \left....\right)。内部布局用 aligned 再整体加定界符时，复查对齐点与编号。
-- 单号推导可以用下面的结构。延续行开头的空组保留二元运算符间距。
+- 固定每行对应的对象、版本、数值、单位、有效位和缺测标记。用表注说明统计口径、符号和分母；单位换算拿源数值复算，并把舍入放在显示阶段。零值、未测与不适用各有来源。迁移后逐行核对表头分组与跨列覆盖宽度。
+- 按模板选择 booktabs 的 `\toprule`、`\midrule`、`\bottomrule` 和分组 `\cmidrule(lr){i-j}`。合并表头用 `\multicolumn`，记住它会替换该格原列型及列边界。核对表头、组线、首列、脚注和列内文本的垂直间距。
+- 列宽用实际插入位置的 `\linewidth`。先扣去数值列自然宽度、`\tabcolsep`、列间材料和脚注空间，再分配文本列。边缘可用 `@{}` 去掉外侧空白。窄列保留简短表头，长描述用 `tabularx` 的 `X` 列，按需用 `\raggedright\arraybackslash` 控制换行并恢复行尾命令。
+- 数值列用 siunitx 的 `S[table-format=...]` 按最大整数位、小数精度、符号和指数设置预算。标题可用 `\multicolumn{1}{c}{...}` 避开数字解析，缺测与括号不确定度采用模板支持的写法。核对负值、小数点、最宽一行和合并表头对齐。业务精度保留在底表，显示精度只作用于最终表格。
+- 溢出先改断行、列分配、表头和局部 `\tabcolsep`。两栏通栏用类支持的 `table*`，查看首次提及顺序、顶部版位及前后页提及点。仍超宽时按案例允许拆表或横向排版。若许可局部缩放，则核对字号、线宽、脚注和原版可读性。
+- 长表用 `longtable` 的 `\endfirsthead` 和 `\endhead` 定义第一页及续页表头，再用 `\endfoot` 和 `\endlastfoot` 分配续页及总尾。首表头放 caption 与 label，续页重复单位及列名。直接放在正文页列流中，双栏选模板提供的单栏页或跨页方案。实看首次出现、一次断页及最终一页。
+- 图表编号以模板的 `\caption` 与计数器为准，`\label` 随后绑定。在 minipage、双栏浮动体和子图中取当前位置列宽。保留源图图例、轴单位、比例和图注。编辑后复核最右列、公式号、浮动体引用与页脚在物理页中的位置。[局部排版与日志范式](references/latex_rubric_and_patterns.md)
 
-  ~~~latex
-  \begin{equation}\label{eq:derivation}
-    \begin{split}
-      a &= b+c+d \\
-        &\quad {}+e+f
-    \end{split}
-  \end{equation}
-  ~~~
+## 消除独立根因并收敛引用
 
-- 如果仅有片段，先验证其局部语法。宿主另有编号与自定义宏时应补一次集成构建，并对比编号和引用。
+- **先恢复环境。** 缺类、包、字体和图件时，查 `diagnostics` 的位置、消息和 `dependencies` 的目标。确认模板声明及版本，区分项目配套文件和发行版提供的资源。检查首次加载点、相对目录和大小写。主文件提示用来回查导言区和调用位置，原生报告的文件行号优先。
+- **再修 TeX 结构。** 从首个独立错误回看 `\begin`、`\end`、组边界、漏写的 `&` 或 `\\`。TeX 报告的行常是读到错误的位置。遇到 runaway argument 时向前找未闭合参数。遇到 undefined control sequence，定位触发 token，检查源宏定义、包、条件分支和引擎。完成一组修复就复编译，保留仍能重现的独立错误。
+- **随后回到版芯。** 按 `overfull_hbox` 的 `overflow_pt`、文件和行定位最长公式、宽表、URL 或段落。对会撞栏、压号或裁切的项目先重排。对小幅告警以实际页可读性和模板门槛裁决。underfull、字体替换或孤行有任务要求时逐项回到对应页面确认。
+- **最后查编号与文献。** 对齐 `\cite` 和源 `.bib` 的键、作者、题名、日期、页码及 DOI。核对来源真实存在，保留当前模板指定的 bst、natbib 或 biblatex 样式。区分引文不存在、已有条目键误拼、库未加载及运行后端错误。用 `\nocite` 时说明案例是否要求显示未引用条目。
+- 首遍 TeX 生成 `.aux` 或 `.bcf`。传统 BibTeX 按 `.aux` 的条目、库和样式声明运行；biblatex 通常从 `.bcf` 调 Biber，模板指定 `backend=bibtex` 时随之调整。后端运行后至少两轮原生 TeX，直至控制输入和辅助摘要稳定。Tectonic 用内置轮次和 BibTeX，Biber 工程选择兼容的独立 TeX 引擎。
+- 查看最终未解析键、重复标签、`??`、rerun 告警与参考文献列表。旧辅助文件曾来自其他引擎、模板或文件名时，使用干净构建比对最终编号。逐条抽查正文中曾失败或改名的标签，注意被包含文件、浮动体和附录的计数作用域。静态扫描给出字面候选，渲染和最终日志决定实际状态。
+- 把入口、类和宏包版本、字体、引擎版本、后端、命令和轮次与最终源码指纹对应。指定引擎或资源不可用时先交可编辑的已完成稿，记录失败诊断、受影响产物和复现时需要的具体文件或环境。通用宿主的成功可作为片段语法证据。
 
-## 三线表、宽表与跨页
+## 回读 PDF 并完成交付
 
-- 冻结表头、单元格、列单位、脚注、缺测值和精度。按行列定位所有数据，核对合并表头覆盖的列数与 \cmidrule 的区间。
-- 模板允许时用 booktabs 的 \toprule、\midrule、\bottomrule，加 \cmidrule 表达组列。依据模板调整规则的间距，避免把网格竖线、重复 \hline 和 booktabs 混用。
-- 以表格实际落点的 \linewidth 估算可用宽度。数值列先保留符号位、最宽整数、精度和指数，文字列承担可换行内容。给窄列短表头，单位放在表头或表注，并保留含义。
-- 单栏使用 tabularx 的 X 列分配剩余空间。给文本列配置 \raggedright\arraybackslash 或模板原生列型。按格检查换行后的行高、段落对齐、可读性和脚注锚点。
-- 使用 siunitx 的 S 列时用最宽数据的符号位、整数位、小数位与指数设 table-format。表头或材料已有的缺测符号用 \multicolumn 或保护内容的模板写法。检查正负数、有效位、指数和不确定度的对齐。
-- 下面的列声明展示文本列换行和数值列对齐，表体应填原始材料。
+- 用 `pdf_qa` 读物理页数、可疑字形数和越界文本盒。越界坐标描述提取文本相对物理页边缘的位置。列内碰撞及非文字图形则回看原页。工具缺失或提取失败时记录实际覆盖范围，页数未知时保留未知值。
+- 结合变更和告警选页检查。通常查看首页、命中的公式或宽表、长表断页和参考文献页。用提取文本定位节标题，按 PDF 物理页号检查，印刷页号可以另列。逐页核对负号、上下标、括号、公式编号、最右列、横线末端、链接和可搜索的关键文字。
+- 从最终源码版本生成 PDF。按清单 SHA-256 对应保存的 PDF 与入口、改动章节、活跃的引用资源和必要图件。目标模板和约定产物均完成，内容与来源核对通过，且构建和核查支撑时，把结果设为 `success`。依赖或材料缺口影响目标交付时，设为案例允许的 `partial` 并写明可用范围。
+- 在 `result.json` 保留原 `case_id`、契约字段与 `status`、`sources`、`uncertainty`、`change_records`。用输出目录内的实际相对路径登记产物。校验报告的 `success` 表示保存结果过硬门禁，按原案例继续处理 `warnings[]`。案例要求与复验方法见 [最小调用示例](examples/minimal_example.md) 和 [复验参考](references/self_eval_benchmark.md)。
 
-  ~~~latex
-  \begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}X S[table-format=-2.3]@{}}
-  \toprule
-  {Metric} & \multicolumn{1}{c}{Value}\\
-  \midrule
-  % Insert source rows here.
-  \bottomrule
-  \end{tabularx}
-  ~~~
+## Illustrative Examples
 
-- 宽表按顺序尝试可读的换行、列宽分配、缩减重复信息和适度模板许可的列间距。横跨双栏先核对 table* 和版位规则。仍放不下时根据案例许可评估拆表或横向页。
-- 长表用 longtable 的首表头、续表头、续表尾和总尾，核对跨页断点和重复单位。避免把 longtable 放进 table 浮动体。双栏下先查类是否支持所选跨页方案。
-- 用以下骨架核对首表头、续表头与两个页尾。Caption 和 label 仅在首表头定义，续页沿用单位及列定义。
+### Example A — success
 
-  ~~~latex
-  \begin{longtable}{@{}p{.58\linewidth}p{.32\linewidth}@{}}
-  \caption{Caption from the source}\label{tab:continued}\\
-  \toprule
-  Description & Value with unit\\
-  \midrule
-  \endfirsthead
-  \multicolumn{2}{@{}l}{\tablename~\thetable\ (continued)}\\
-  \toprule
-  Description & Value with unit\\
-  \midrule
-  \endhead
-  \midrule
-  \multicolumn{2}{r}{Continued on the next page}\\
-  \endfoot
-  \bottomrule
-  \endlastfoot
-  % Insert source rows here.
-  \end{longtable}
-  ~~~
-
-- 仅在许可且字号仍可读时使用局部缩放。涉及 \resizebox 时验证图文比例、边距和读者可读性，并记录理由。
-- 将 overfull_hbox 对应到表、公式、段落或标题的原行。改动后同时核对栏宽和整页边缘，以及行数、列数、所有单位、脚注、续表头和正文引用。
-
-- 宽度预算包含各列自然宽度或 p/X 列宽、每列两侧的 \tabcolsep 以及自定义列间材料。@{} 可移除外侧填充。调整 \tabcolsep 时用局部分组，重算合并表头及脚注占用，在真实浮动位置核对 \linewidth。
-- \multicolumn 会覆盖该格的原列格式。检查居中表头对齐线、数值列小数点及合并单元格后的行走向。
-- 检查表题位于模板要求的上方或下方。改浮动位置后重新检查 \label、引用编号和表目录。
-
-## 根因次序与多轮收敛
-
-- 出现缺类、缺包、缺字体时先还原依赖。查诊断中的 file、line、location 和原生日志。如果位置是 main_hint，用源文件与失败 token 核实具体归属。
-- option clash 时找到首次加载的类或包和后加载的导言区。记录选项来源，按模板允许的方法前置选项。编译后检查链接、字体、标题和交叉引用。
-- 环境失配先从报错处回看开始环境与被 \input 的文件边界。定位提前闭合的大括号、丢失的 & 或 \\、缺 \end、嵌套显示数学、漏写 \endgroup。
-- undefined_control_sequence 对照日志的 l.N 和宏展开。先确认宏来源、大小写、转义、引擎和加载顺序；同一输入附近的后续缺括号、断言或 Emergency stop 作为待验证的级联线索。
-- 按每个独立根因修复并重跑。查看聚合记录中的 possible_cascade_from、相邻日志与其他文件的独立错误，保留仍复现的告警。
-- 先让 TeX 生成 aux 或 bcf。以实际控制文件触发 BibTeX 或 Biber，再至少两轮 TeX，核对 .aux 等摘要和末轮告警。Tectonic 走内置轮次及 BibTeX，按最终日志验证。
-- 未解析引用优先查键和本轮后端日志。交叉引用核对 label 与作用域，尤其子文件与浮动体。重复标签先定位两处声明，修改时同步所有引用点。
-- 对工具缺失、超时、后端失败、依赖缺失和未收敛，保留原始证据与已完成的编辑。按任务要求区分环境障碍、待核验项和内容缺口。
-- 复编译最终源码。检查最终构建的 source_files 指纹确实覆盖交付版本，记录实际命令、引擎、关键包、字体来源、后端和轮次。检查 change_records 能逐项追回原始材料。
-
-- 如果只有 PDF 且缺可编辑原件，从任务明确提供的内容创作可编辑稿件，记录重建与原始文件身份。
-
-## PDF 与 PNG 复核
-
-- 用 `pdf_qa.json` 核对 pdfinfo 页数、pdftotext 的乱码线索、pdftohtml 的文本盒出界与 pdffonts 的字体嵌入情况。构建日志中的 missing_font、font_warning 和 overfull_hbox/vbox 分别定位字形替代或版芯溢出。
-- 打开命中的 PNG 和受改动影响的首尾页，确认实际渲染页码与 PDF 页序一致。页眉上的印刷页码可能不同。找不到源码行对应的页时，先用 PDF 文本或相邻标题定位，再打开该页。
-- 构建默认渲染前五页。关键位置在范围以外时，对同一版 PDF 用 `pdftoppm -f N -l N -r 144 -png INPUT.pdf PREFIX` 取物理页。对长表检查首次出现、至少一个跨页断点、最后一页和最宽数据行。必要时提高 DPI 核对上下标和细横线。
-- 页边界几何仅覆盖可提取的文本。放大核对栏间距、表格右沿、页脚、公式编号碰撞、分隔符和图形文字。用源值、公式标签和物理页号记录人工复核。
-- 从日志的文件、源码行和超出点数回看实际类及局部宽度。按根因重排后，以相同物理页或相同段落的位置对照前后图。接受的局部告警需记录其范围和理由。
-- 从最终构建目录取 PDF 及需要的预览，从已核对的快照取可编辑工程。用指纹确认源码与 PDF 属于同一轮，保留相对输入、活跃的引用资源及交付所需的图件。保留命令和关键诊断供复验。
-
-## 结果 JSON 示例
-
-用原契约核实类型、嵌套值和状态枚举，依据任务文本和材料消解引擎或路径冲突。构建待验证时记录缺失条件和可用的阶段产物。
-
-**示例 / Illustrative Example。** 下列标识、源位置及构建状态为占位。示例契约要求 `title`、`format`、`compilation_summary` 和 `artifacts`。实际运行依据原契约填值及列出真实文件。配套输入及调用见 [最小示例](examples/minimal_example.md)，回归矩阵见 [本地自测](references/self_eval_benchmark.md)。
+示例契约要求 `tex_path`、`compiled_pdf_path`、`compilation_summary`。示例工程的本地离线构建使用随稿的演示类，公式编号、单位和两页 PDF 已核对。
 
 ~~~json
 {
-  "case_id": "illustrative-latex",
+  "case_id": "illustrative-balance",
+  "status": "success",
+  "tex_path": "paper.tex",
+  "compiled_pdf_path": "paper.pdf",
+  "artifacts": [{"path": "balance.tex"}, {"path": "illustrative.cls"}],
+  "compilation_summary": {
+    "status": "compiled", "entry": "paper.tex", "class": "illustrative.cls",
+    "engine": "tectonic", "engine_version": "Tectonic 0.17.0", "backend": "none",
+    "tex_passes": 2, "backend_runs": 0, "page_count": 2,
+    "unresolved_citations": [], "garbled_text_count": 0, "outside_page_bounds_count": 0
+  },
+  "sources": [
+    {"claim": "平衡式与关系符", "path": "project/balance.tex", "anchor": "1–4"},
+    {"claim": "列单位与原始表格行", "path": "project/paper.tex", "anchor": "14–21"}
+  ],
+  "uncertainty": [],
+  "change_records": [{"target": "paper.tex / eq:balance", "action": "保留原式与标签，对齐两行并核对正文编号。"}]
+}
+~~~
+
+### Example B — partial
+
+示例契约同上，允许环境受阻时 PDF 路径为 null。可编辑稿已保存，指定模板依赖缺失。
+
+~~~json
+{
+  "case_id": "illustrative-template",
   "status": "partial",
-  "title": "Illustrative alignment",
-  "format": "latex",
-  "sources": [{"source_id": "draft", "location": "source/paper.tex:5-15"}],
-  "uncertainty": ["Illustrative placeholder for pending build verification."],
-  "change_records": [{"target": "paper.tex:5-15", "source_id": "draft", "action": "Reflowed equation and table."}],
-  "compilation_summary": {"status": "pending", "engine": null},
-  "artifacts": [{"path": "paper.tex"}]
+  "tex_path": "paper.tex",
+  "compiled_pdf_path": null,
+  "compilation_summary": {
+    "status": "build_failed", "entry": "paper.tex", "engine": "tectonic",
+    "reason": "LaTeX 找不到指定的 lab-report.cls", "location": "paper.tex:1"
+  },
+  "sources": [{"claim": "必须使用指定模板", "path": "task.md", "anchor": "第 1 行"}],
+  "uncertainty": ["取得 lab-report.cls 及其配套文件后需复验首页、编号和 PDF。"],
+  "change_records": [{"target": "paper.tex / eq:balance", "action": "保存已校对的公式与原始标签。"}]
 }
 ~~~

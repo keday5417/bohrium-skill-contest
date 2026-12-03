@@ -8,21 +8,24 @@
 | 字段 | 导出标签 |
 | --- | --- |
 | title | TI T1 %T Title 题名 标题 篇名 |
-| author | AU A1 %A Author 作者 |
-| year | PY Y1 %D Year 年 年份 出版年 |
-| journal | JO JF T2 JA %J Journal 来源 刊名 期刊 刊物名称 |
+| author | AU A1 %A authors 作者 |
+| year | PY Y1 %D date publication_year 年 年份 出版年 |
+| journal | JO JF T2 JA %J journaltitle container-title booktitle venue source 来源 刊名 期刊 刊物名称 |
 | volume | VL %V Volume 卷 卷号 |
 | number | IS %N Issue 期 期号 issue |
 | sp | SP |
 | ep | EP |
-| pages | PG %P Page 页码 |
+| pages | PG %P page 页码 |
 | doi | DO %R DOI 数字对象唯一标识符 |
 | url | UR %U 链接 |
-| id | ID %F |
-| type | TY %0 Type 文献类型 类型 |
-| publisher | PB %I 出版者 出版社 |
-| address | CY %C 出版地 |
-| alternate_title | TT 英文题名 中文题名 OtherTitle |
+| id | %F key citekey citation_key |
+| type | TY %0 entrytype publication_type 文献类型 类型 |
+| publisher | PB %I school institution 出版者 出版社 |
+| address | CY %C publisher-place 出版地 |
+| alternate_title | TT translated-title 英文题名 中文题名 OtherTitle |
+| article | article-number eid articlenumber |
+| archiveprefix | repository eprinttype |
+| version | edition |
 <!-- /import-fields -->
 
 <!-- import-types -->
@@ -35,6 +38,48 @@
 | book | book / monograph / 图书 / m |
 | engineering | manual / techreport / report / rprt / software / webpage / elec / web / computer program / 工程文档 / 标准 / r / eb/ol |
 <!-- /import-types -->
+
+## 案例路径字段
+
+以下字段可出现在案例顶层或输入容器内。显式 CLI 参数也可选定稿件和库。
+
+<!-- import-paths -->
+| 输入角色 | 路径字段 |
+| --- | --- |
+| draft | manuscript manuscript_path manuscript_file draft draft_path draft_file |
+| library | bib bib_files library library_path reference_library bibliography bibliography_files reference_files |
+| evidence | source_files evidence_files corpus corpus_files |
+<!-- /import-paths -->
+
+## 候选格式的类型与字段映射
+
+下表用于脚本展示。样式要求以具体刊物或引用处理器为准。
+
+<!-- import-layouts -->
+| 载体 | GB/T 类型标识、BibTeX 类型和容器字段 |
+| --- | --- |
+| journal | [J] article journal |
+| conference | [C] inproceedings booktitle |
+| book | [M] book publisher |
+| thesis | [D] misc school |
+| engineering | [R] misc institution |
+| preprint | [EB/OL] misc howpublished |
+<!-- /import-layouts -->
+
+<!-- import-bib-fields -->
+| BibTeX 字段 | 规范化字段 |
+| --- | --- |
+| title | title |
+| volume | volume |
+| number | issue |
+| eid | article |
+| doi | doi |
+| url | url |
+| address | address |
+| eprint | eprint |
+| archivePrefix | archiveprefix |
+| version | version |
+<!-- /import-bib-fields -->
 
 ## 四种输出的字段对照
 
@@ -54,27 +99,9 @@
 | 标识 | DOI 或访问定位按用户的模板，卷期事实以出版材料为准 | DOI 用 https://doi.org/ 形式，URL 尾部避免附加句号 | DOI 及在线资料字段依刊物指南 | doi 保留裸标识，url 独立 |
 | 缺项 | 用模板容许的省略或明确占位，记录待查字段 | 确无日期时可按指南用 n.d.，先区分缺失与核查失败 | 核对给定模板的字段要求，登记已查范围 | 省略未知字段，原始值和冲突留审校记录 |
 
-- GB/T 7714—2015 是本交付固定支持的版本。国家标准平台另列现行的 GB/T 7714—2025，按投稿方实际指定的版本核查。[国家标准全文公开系统](https://openstd.samr.gov.cn/bzgk/std/std_list?p.p1=0&p.p2=%E5%8F%82%E8%80%83%E6%96%87%E7%8C%AE%E8%91%97%E5%BD%95%E8%A7%84%E5%88%99&p.p90=circulation_date&p.p91=desc)
 - 按文献类别选 APA 7 模板，分别核对期刊文、预印本、已发表学位论文及报告。[APA Style 引文示例](https://apastyle.apa.org/style-grammar-guidelines/references/examples/)
 - IEEE 的期刊、会议、报告、预印本与在线资料有不同模板，常见序号与题录格式在参考指南中列出。[IEEE Author Center 编辑手册与参考文献指南](https://journals.ieeeauthorcenter.ieee.org/your-role-in-article-production/ieee-editorial-style-manual/)
 - BibTeX 的字段可原样保留供下游样式消费，最终呈现取决于 .bst、BibLaTeX 或期刊模板。[BibTeX 基础文档](https://www.ctan.org/tex-archive/biblio/bibtex/base?lang=en)
-
-## 十类基础 Agent 失败模式与处理
-
-这些是可复现的检查假设。是否在具体 Agent 上观察到由评测记录决定。
-
-| 编号 | 失败表现 | 复核方法 | 修订动作与记录 |
-| --- | --- | --- | --- |
-| 1 | 将一组引文放在段尾，读者无法分辨各自支持哪句 | 对照每个分句与证据的覆盖范围 | 移到相应分句；列齐每处原标记和新位置 |
-| 2 | 题名近似就判为内容支持 | 比较对象、指标、实验设置、方向与范围 | 删去错配，或有证据地收窄句子 |
-| 3 | 摘要中提及的指标被扩写成特定数值或子组结果 | 查原文结果、表列与附注，查同口径基准 | 回填可定位数值或写明待核 |
-| 4 | 相关性、模型拟合或模拟被改写成因果或实测 | 回看研究设计、作者原词及局限 | 还原证据强度，注明模拟或实验边界 |
-| 5 | 同 DOI 被当成元数据全对 | 对照两条的题名、作者、载体、年、页或版本 | 保留冲突，按来源拆开并记录下一步查证点 |
-| 6 | 同一作者同年不同篇被归并 | 用全作者、题名、载体、稳定标识交叉定位 | 维持两个键，连同正文同步后缀 |
-| 7 | 初稿、正式版或勘误被视为同一段证据 | 查版本时间线，并比对所引页、表、方法边界 | 绑定实际版本与精确定位，记录替换理由 |
-| 8 | 调序后只改正文或只改文末表 | 展开范围，复扫题注、脚注、表注及附录 | 从键重新分配编号，校验双向完整映射 |
-| 9 | 旧范围改两个端点后生成新错引 | 用稳定键逐项计算新的集合和顺序 | 只压缩确实连续的子段，保留组合信号 |
-| 10 | 签发完成时把假 DOI、缺项或渲染缺口隐去 | 查原件指纹、实际落地页、产物及其引用警告 | 记录来源缺口和可用范围，与最终状态一致 |
 
 ## 审稿人工作单
 

@@ -1,356 +1,406 @@
 #!/usr/bin/env python3
-"""Check saved translation artifacts and report mechanical and linguistic review signals."""
+"""Check saved translation artifacts and report anchored review signals."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
+import json
+import math
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from urllib.parse import unquote, urlsplit
-BAD_TEXT = re.compile(r"[\x00\uFFFD\uE000-\uF8FF\ud800-\udfff\U000F0000-\U000FFFFD"
-                      r"\U00100000-\U0010FFFD]|\(cid:\s*\d+\)", re.I)
-INVALID_TEXT = re.compile(r"[\x00\uFFFD\ud800-\udfff]")
-FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
-LABEL = re.compile(r"(?:(?<![A-Za-z0-9])(Fig(?:ure)?\.?|Table|Eq(?:uation)?\.?)\s*|([图表式])\s*)"
-                   r"(\(?[A-Z]?\d+(?:[.-]\d+)*[a-z]?\)?)", re.I)
-NUMBER = r"[+−-]?(?:\d+(?:[,.]\d+)*|\.\d+)(?:[eE][+−-]?\d+)?"
-UNIT = (r"(?:°\s?[CF]|[μµu]?[gmLsM]|[kmcnpμµu]?(?:m|g|s|L|Hz|Pa|W|V|A|J|mol)|"
-        r"wt\.?\s?%|[%‰]|K|eV|rpm|bpm|min(?:utes?)?|h(?:ours?|rs?)?|"
-        r"days?|weeks?|months?|years?|天|小时|分钟|秒)(?:[²³]|[−^-]?\d)?")
-TOKENS = re.compile(
-    r"(?P<formula>\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\s)[^\n$]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|"
-    r"\\begin\{(?P<env>equation\*?|align\*?|gather\*?|multline\*?|eqnarray\*?|displaymath)\}"
-    r"[\s\S]+?\\end\{(?P=env)\}|\\(?:label|eqref|ref)\{[^{}]+\}|<(?P<math_tag>(?:\w+:)?(?:math|tex-math|inline-formula|disp-formula))\b[^>]*>[\s\S]*?</(?P=math_tag)>)"
-    r"|(?P<citation>\\(?:cite[A-Za-z*]*|parencite|textcite|autocite)(?:\[[^\]\n]*\]){0,2}\{[^{}\n]+\}"
-    r"|\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\](?!\())"
-    r"|(?P<link>(?:https?://|10\.\d{4,9}/)[^\s<>\"{}\x60\]]+)"
-    r"|(?P<label>" + LABEL.pattern + r")"
-    r"|(?P<number>(?:[≤≥≈≠<>±=]\s*)?(?<![A-Za-z0-9_/\\])" + NUMBER +
-    r"(?:\s*[×x]\s*10(?:\^?\{?[−+-]?\d+\}?|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+))?"
-    r"(?:[ \u00a0\u202f]*" + UNIT + r"(?:(?:/|·)" + UNIT + r")*(?![A-Za-z]))?)",
-    re.I)
-CUES = {
-    "negation": r"\b(?:not|no|never|neither|without|cannot)\b|n['’]t\b|并未|未能|未|没有|不|无|非",
-    "restrictive": r"\b(?:only|solely|exclusively|unless|except)\b|仅|只在|只有|除非|除外",
-    "tentative": r"\b(?:may|might|could|suggests?|possibly|likely|preliminary)\b|可能|或许|提示|初步|推测",
-    "bounds": r"\b(?:at least|at most|up to|more than|less than)\b|至少|至多|最多|超过|低于|不超过|不低于",
-}
-def protected(text):
-    result = Counter()
-    for match in TOKENS.finditer(text):
-        kind = match.lastgroup
-        raw = match[0]
-        if kind == "label":
-            label = LABEL.fullmatch(raw)
-            group = (label[1] or label[2]).rstrip(".").lower()
-            aliases = {"figure": "fig", "图": "fig", "表": "table", "equation": "eq", "式": "eq"}
-            key = aliases.get(group, group) + label[3].strip("()").casefold()
-        elif kind == "link":
-            key = raw.rstrip(".,;:。；，")
-            while key.endswith(")") and key.count(")") > key.count("("):
-                key = key[:-1]
-        else:
-            key = re.sub(r"\s+", "", raw) if kind in {"number", "citation"} else raw
-            if kind == "number":
-                key = key.replace("−", "-").replace("µ", "μ")
-        result[kind, key] += 1
-    return result
 
-RUNTIME = {"case_id", "status", "sources", "uncertainty", "change_records"}
-TYPES = {"object": (dict,), "array": (list,), "string": (str,), "integer": (int,), "number": (int, float),
-         "boolean": (bool,), "null": (type(None),)}
-RULES = set("type properties required allOf items minItems additionalProperties enum const".split())
-NOTES = set("title format description examples default $schema $id $comment".split())
-WRAPPERS = set("schema json_schema result_schema fields output_fields direct_fields required_fields required_keys "
-               "required_top_level_keys required_top_level_fields".split())
-PAGE = re.compile(r"\b(?:([\w.-]+)\s+)?p\.\s*(\d+)\b", re.I)
-UNIT_ID = re.compile(r"^##[ \t]+(S\d+-U\d+)[ \t]*$", re.M)
-MARKER = re.compile(r"^\*\*(原文|译文|依据|Source|Translation|Rationale)\*\*[ \t]*$", re.M)
-CASE_ARTIFACTS = set("output_files output_artifacts required_artifacts deliverables required_files deliverable_files".split())
-ARTIFACTS = CASE_ARTIFACTS | {"outputs", "artifacts", "files"}
-ARTIFACT_KEY = re.compile(r"(?:output|result|translation|bilingual(?:_translation)?|glossary|alignment|report|artifact|preview)_(?:path|file|filename)$")
-FILE_LIKE = re.compile(r"\.[A-Za-z0-9]{1,12}(?:[?#].*)?$")
-DIRECTION_KEYS = ("translation_direction", "target_direction", "language_pair", "source_language",
-                  "target_language", "source_lang", "target_lang", "语向", "源语言", "目标语言")
-CONTRACT_METADATA = ARTIFACTS.union(DIRECTION_KEYS)
-LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+[\"'][^)]*[\"'])?\s*\)|^ {0,3}\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))", re.M)
-def same(a, b):
-    if type(a) is not type(b):
-        return type(a) in (int, float) and type(b) in (int, float) and a == b
-    if isinstance(a, (list, dict)):
-        return len(a) == len(b) and (all(same(x, y) for x, y in zip(a, b)) if isinstance(a, list)
-                                    else a.keys() == b.keys() and all(same(a[k], b[k]) for k in a))
-    return a == b
-def contract(value, spec, fail, warn, path="$", schema=False, direct=False, depth=0):
-    signal = fail if depth <= 1 else warn
-    def check(ok, rule, detail):
-        if not ok:
-            signal("contract_" + rule, detail, path=path)
-    if isinstance(spec, str) and spec in TYPES and path != "$":
-        spec = {"type": spec}
-    if isinstance(spec, list) and not schema:
-        for item in spec:
-            if isinstance(item, dict):
-                name = next((item[k] for k in ("name", "field", "key") if isinstance(item.get(k), str)), None)
-                rule = item.get("schema", {k: v for k, v in item.items() if k not in {"name", "field", "key"}})
-                contract(value, {name: rule} if name is not None else item, fail, warn, path, direct=True, depth=depth)
-            else:
-                contract(value, {"required": [item]}, fail, warn, path, True, depth=depth)
-        return
-    if not isinstance(spec, dict):
-        valid = spec if schema and type(spec) is bool else not schema and path != "$"
-        return check(valid, "definition", "Value rejected by the schema")
-    rules, fields = {}, {}
-    signatures = RULES | WRAPPERS | {"$schema", "$ref", "anyOf", "oneOf"}
-    direct = direct or path == "$" and not schema and not spec.keys() & signatures
-    for key, rule in spec.items():
-        if not schema and not direct and key in WRAPPERS:
-            contract(value, rule, fail, warn, path, key.endswith("schema"),
-                     key in {"direct_fields", "fields", "output_fields"}, depth)
-            if isinstance(rule, dict) and key in {"direct_fields", "fields", "output_fields"}:
-                fields.update({k: {"required": False} for k in rule})
-        elif not direct and key in RULES:
-            rules[key] = rule
-        elif not direct and key in {"$ref", "anyOf", "oneOf", "pattern", "uniqueItems", "maxItems", "minimum", "maximum", "not", "if", "then", "else"}:
-            warn("contract_keyword_unchecked", key, path=path)
-        elif depth == 0 and not direct and key in CONTRACT_METADATA and not isinstance(rule, dict) and (
-                key in DIRECTION_KEYS or any(artifact_paths({key: rule}, schema=True))):
-            # Explicit fields still come from required/properties or a field wrapper.
-            continue
-        elif not schema and (direct or key not in NOTES or key in {"title", "format"} and
-                             (isinstance(rule, dict) or isinstance(rule, str) and rule in TYPES and "$schema" not in spec)):
-            fields[key] = rule
-        elif key not in NOTES:
-            warn("contract_keyword_unchecked", key, path=path)
-    for key, kind in (("type", (str, list)), ("required", (list,)), ("properties", (dict,)), ("allOf", (list,)),
-                      ("minItems", (int,)), ("enum", (list,)), ("additionalProperties", (bool, dict))):
-        if key in rules and type(rules[key]) not in kind:
-            check(False, "definition", f"Invalid {key} declaration")
-            rules.pop(key)
-    kinds = rules.get("type")
-    if kinds is not None:
-        kinds = [kinds] if isinstance(kinds, str) else kinds
-        check(bool(kinds) and all(isinstance(k, str) and k in TYPES for k in kinds)
-              and any(type(value) in TYPES[k] for k in kinds), "type", f"Expected {kinds!r}")
-    for key, acceptable in (("const", [rules.get("const")]), ("enum", rules.get("enum", []))):
-        if key in rules:
-            check(any(same(value, item) for item in acceptable), key, "Value differs from contract")
-    if "minItems" in rules:
-        minimum = rules["minItems"]
-        check(minimum >= 0, "definition", "minItems cannot be negative")
-        if isinstance(value, list):
-            check(len(value) >= minimum, "minItems", f"Expected an array with at least {minimum} items")
-    for clause in rules.get("allOf", []):
-        contract(value, clause, fail, warn, path, True, depth=depth)
-    if isinstance(value, list) and "items" in rules:
-        for i, item in enumerate(value):
-            contract(item, rules["items"], fail, warn, f"{path}[{i}]", True, depth=depth + 1)
-    if not isinstance(value, dict):
-        return
-    properties, required = rules.get("properties", {}), rules.get("required", [])
-    check(all(isinstance(k, str) for k in required), "definition", "required must contain field names")
-    names = {k for k in required if isinstance(k, str)} | {k for k, r in fields.items() if not isinstance(r, dict) or r.get("required") is not False}
-    for key in sorted(names - value.keys()):
-        (fail if depth == 0 else warn)("contract_required", "Missing required field", path=f"{path}.{key}")
-    for group, strict in ((properties, True), (fields, False)):
-        for key in sorted(value.keys() & group.keys()):
-            rule = group[key]
-            if not strict and isinstance(rule, dict) and type(rule.get("required")) is bool:
-                rule = {k: v for k, v in rule.items() if k != "required"}
-            contract(value[key], rule, fail, warn, f"{path}.{key}", strict, depth=depth + 1)
-def string_values(value, page_fields=False):
-    if isinstance(value, dict):
-        if page_fields:
-            yield from (f"{value.get('source_id', '')} p.{value[name]}" for name in ("page", "physical_page") if type(value.get(name)) is int)
-        else:
-            yield from value
-        value = value.values()
-    if isinstance(value, str):
+INPUT, WORK, OUTPUT = map(Path, ("/input", "/app/work", "/app/output"))
+INDEX, READING = "source_outline.json", "clean_source_units.md"
+SUSPECT_GLYPH = re.compile(r"[\x00\ufffd\ud800-\udfff\ue000-\uf8ff\U000f0000-\U000ffffd"
+                           r"\U00100000-\U0010fffd]|\(cid:\s*\d+\)", re.I)
+FENCE = re.compile(r"^ {0,3}(\x60{3,}|~{3,})(.*)$")
+RUNTIME = {"status", "sources", "uncertainty", "change_records"}
+FIELD_TYPES = set("object array string integer number boolean null".split())
+SCHEMAS = {"schema", "json_schema", "result_schema"}
+FIELD_MAPS = {"direct_fields", "fields", "output_fields"}
+REQUIRED = {"required_fields", "required_keys", "required_top_level_keys", "required_top_level_fields"}
+FILE_GROUPS = {"output_files", "output_artifacts", "required_artifacts", "deliverables", "required_files",
+               "deliverable_files", "expected_files", "outputs", "artifacts", "files"}
+FILE_KEY = re.compile(r"(?:output|result|translation|bilingual(?:_translation)?|glossary|alignment|report|"
+                      r"artifact|preview|editable|manuscript)_(?:path|file|filename)$")
+PATH_KEYS = ("path", "file", "filename", "relative_path", "uri")
+MANUSCRIPTS = ("translation_markdown", "bilingual_markdown", "translated_text", "translation")
+TEXT_FILES = {".md", ".markdown", ".txt", ".tex", ".xml", ".tsv", ".csv"}
+SCHEMA_WORDS = set("type properties required allOf items minItems additionalProperties enum const anyOf "
+                   "oneOf $ref $id $schema title description examples format default".split())
+META = FILE_GROUPS | set("translation_direction target_direction language_pair source_language target_language "
+                         "source_lang target_lang 语向 源语言 目标语言".split())
+PAGE = re.compile(r"(?<!\w)p\.\s*(\d+)(?:\s*[-–—]\s*(?:p\.\s*)?(\d+))?", re.I)
+ANCHOR = re.compile(r"\[((?:p|l)\.\s*\d+(?:\s*[-–—]\s*(?:(?:p|l)\.\s*)?\d+)?)\s*\|\s*([^\]\n]+)\]"
+                    r"(?:[ \t]*¶\s*(\d+))?", re.I)
+UNIT = re.compile(r"\bS\d+-U\d+\b")
+UNTRANSLATED = re.compile(r"⟦\s*(?:未译|untranslated)", re.I)
+FORMULA = (r"\$\$[\s\S]+?\$\$|(?<!\\)\$(?!\s)[^\n$]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]|"
+           r"\\begin\{(?P<env>equation\*?|align\*?|gather\*?|multline\*?|displaymath)\}"
+           r"[\s\S]+?\\end\{(?P=env)\}|\\(?:label|eqref|ref)\{[^{}]+\}")
+LABEL = r"(?P<kind>(?<![A-Za-z0-9])(?:Fig(?:ure)?\.?|Table|Eq(?:uation)?\.?)|[图表式])\s*\(?(?P<label_id>[A-Z]?\d+(?:[.-]\d+)*[a-z]?)\)?"
+NUM = r"[+−-]?(?:\d+(?:[,.]\d+)*|\.\d+)(?:[eE][+−-]?\d+)?"
+QUANTITY = (r"(?:[≤≥≈<>±=]\s*)?(?<![A-Za-z0-9_/\\])" + NUM +
+            r"(?:\s*[×x]\s*10(?:\^?\{?[−+-]?\d+\}?|[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+))?"
+            r"(?:[ \u00a0\u202f]*(?:°\s?[CF]|[kmcnpμµu]?(?:m|g|s|L|Hz|Pa|W|V|A|J|mol)|"
+            r"wt\.?\s?%|[%‰]|K|eV|min|rpm|bpm|h)(?:[²³]|[−^-]?\d)?(?![A-Za-z]))?")
+TOKENS = re.compile(
+    r"(?P<formula>" + FORMULA + r")|(?P<label>" + LABEL + r")"
+    r"|(?P<citation>\\(?:cite[A-Za-z*]*|parencite|textcite)(?:\[[^\]\n]*\]){0,2}\{[^{}\n]+\}"
+    r"|\[\s*\d+(?:\s*[,;–—-]\s*\d+)*\s*\](?!\())"
+    r"|(?P<link>(?:https?://|10\.\d{4,9}/)[^\s<>\"{}\x60\]]+)|(?P<number>" + QUANTITY + r")", re.I)
+CUES = {
+    "negation": r"\b(?:not|no|never|neither|without|cannot)\b|n['’]t\b|并未|未能|未|没有|不|无",
+    "restriction": r"\b(?:only|solely|exclusively|unless|except)\b|仅|只在|只有|除非|除外",
+    "strength": r"\b(?:may|might|could|suggests?|possibly|likely|preliminary)\b|可能|或许|提示|初步|推测",
+}
+
+
+def parse_json(raw, number=None):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"duplicate JSON key {key!r}")
+            value[key] = item
+        return value
+
+    def finite(literal):
+        value = float(literal)
+        if not math.isfinite(value):
+            raise ValueError(f"non-finite JSON number {literal}")
+        return number(literal) if number else value
+
+    return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique, parse_constant=finite,
+                      parse_float=finite, parse_int=number)
+
+
+def atomic_text(path, body):
+    if path.is_symlink() or path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError(f"Unsafe work file: {path}")
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(body.encode("utf-8", "backslashreplace"))
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def json_text(value):
+    return json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+
+
+def under(path, root):
+    return Path(os.path.abspath(path)).is_relative_to(root) or path.resolve().is_relative_to(root.resolve())
+
+
+def local_path(ref):
+    if ref.startswith("file:") or "://" in ref:
+        uri = urlsplit(ref)
+        if uri.scheme != "file" or uri.netloc not in ("", "localhost") or uri.query or uri.fragment:
+            raise ValueError("Expected local file URI")
+        return unquote(uri.path)
+    return ref
+
+
+def fence_after(line, active):
+    marked = FENCE.fullmatch(line)
+    if marked:
+        marks, suffix = marked.groups()
+        if active and marks.startswith(active) and not suffix.strip():
+            return None
+        if not active and (marks[0] == "~" or "\x60" not in suffix):
+            return marks
+    return active
+
+
+def markdown_view(text):
+    fence, quote, visible = None, False, []
+    for line in text.splitlines(keepends=True):
+        before = fence
+        plain = line.rstrip("\r\n")
+        content = re.sub(r"^(?: {0,3}>[ \t]?)+", "", plain)
+        if not before:
+            quote = plain != content
+        fence = fence_after(content if quote else plain, fence)
+        visible.append(re.sub(r"[^\r\n]", " ", line) if before or fence else line)
+    return "".join(visible), fence
+
+
+def required_fields(spec):
+    if isinstance(spec, list):
+        for field in spec:
+            if isinstance(field, str):
+                yield field
+            elif isinstance(field, dict) and field.get("required") is not False:
+                yield from (field[k] for k in ("name", "field", "key") if isinstance(field.get(k), str))
+    elif isinstance(spec, dict):
+        for key, value in spec.items():
+            if key in SCHEMAS | REQUIRED | {"required"}:
+                yield from required_fields(value)
+            elif key == "allOf" and isinstance(value, list):
+                for part in value:
+                    yield from required_fields(part)
+            elif key in FIELD_MAPS:
+                if isinstance(value, dict):
+                    yield from (k for k, v in value.items() if not isinstance(v, dict) or v.get("required") is not False)
+                else:
+                    yield from required_fields(value)
+            elif key not in META and (key not in SCHEMA_WORDS or key in {"title", "format"} and
+                    (isinstance(value, dict) or isinstance(value, str) and value in FIELD_TYPES)):
+                if not isinstance(value, dict) or value.get("required") is not False:
+                    yield key
+
+
+def file_values(value, prescribed=False):
+    if isinstance(value, str) and value.strip():
         yield value
-    elif not isinstance(value, (int, float, bool, type(None))):
-        for child in value:
-            yield from string_values(child, page_fields)
-def artifact_paths(value, group=False, schema=False):
-    if isinstance(value, dict):
-        for key, child in value.items():
-            if ARTIFACT_KEY.fullmatch(key) or key in ARTIFACTS:
-                yield from artifact_paths(child, True, schema)
-            elif schema and key in WRAPPERS | {"properties", "allOf"}:
-                yield from artifact_paths(child, group, True)
-            elif group and schema and key in {"const", "items"}:
-                yield from artifact_paths(child, True, True)
-            elif group and key in {"file", "path", "filename", "relative_path", "uri"}:
-                yield from artifact_paths(child, True, schema)
-            elif group and not schema and isinstance(child, (dict, list)):
-                yield from artifact_paths(child, True)
-            elif group and isinstance(child, str) and FILE_LIKE.search(child) and key not in NOTES:
-                yield child
     elif isinstance(value, list):
         for item in value:
-            yield from artifact_paths(item, group, schema)
-    elif group and isinstance(value, str) and (not schema or FILE_LIKE.search(value)):
-        yield value
-def case_output_files(case):
-    declared = {k: v for k, v in case.items() if k in CASE_ARTIFACTS or ARTIFACT_KEY.fullmatch(k)}
-    return set(artifact_paths(case.get("output_contract", {}), schema=True)) | {
-        ref for ref in artifact_paths(declared) if FILE_LIKE.search(ref)}
-def sections(text, warn):
-    visible, fence = [], None
-    for line in text.splitlines(keepends=True):
-        marker, before = FENCE.match(line.rstrip("\r\n")), fence
-        if marker:
-            marks, suffix = marker.groups()
-            if fence is None and (marks[0] == "~" or "`" not in suffix):
-                fence = marks
-            elif fence and marks.startswith(fence) and not suffix.strip():
-                fence = None
-        visible.append(re.sub(r"[^\r\n]", " ", line) if before or fence else line)
-    visible = "".join(visible)
-    headers, draft = list(UNIT_ID.finditer(visible)), {}
-    for header, end in zip(headers, [*(m.start() for m in headers[1:]), len(text)]):
-        uid, markers = header[1], list(MARKER.finditer(visible, header.end(), end))
-        fields = {m[1]: text[m.end():stop].strip() for m, stop in zip(markers, [*(m.start() for m in markers[1:]), end])}
-        if uid in draft:
-            warn("duplicate_unit", "Unit heading appears more than once", unit_id=uid)
-        else:
-            draft[uid] = tuple(fields.get(chinese, fields.get(english, "")) for chinese, english in
-                               (("原文", "Source"), ("译文", "Translation"), ("依据", "Rationale")))
-    return draft, visible, fence
-def term_hits(text, term):
+            yield from file_values(item, prescribed)
+    elif isinstance(value, dict) and not (prescribed and value.get("required") is False):
+        key = next((k for k in (*PATH_KEYS, "const") if k in value), None)
+        entries = [value[key]] if key else [v for k, v in value.items() if k not in SCHEMA_WORDS and
+                                             (isinstance(v, (dict, list)) or isinstance(v, str) and "." in v)]
+        yield from file_values(entries, prescribed)
+
+
+def declared_files(value, prescribed=False):
+    if not isinstance(value, dict):
+        return
+    for key, child in value.items():
+        if key in FILE_GROUPS or FILE_KEY.fullmatch(key):
+            if prescribed and isinstance(child, str) and child in FIELD_TYPES:
+                continue
+            yield from file_values(child, prescribed)
+        elif prescribed and key in SCHEMAS | FIELD_MAPS | {"properties", "allOf"}:
+            for clause in child if isinstance(child, list) else [child]:
+                yield from declared_files(clause, True)
+
+
+def protected(text):
+    tokens = Counter()
+    for match in TOKENS.finditer(text):
+        kind, token = match.lastgroup, match[0]
+        if kind == "label":
+            name = match["kind"].rstrip(".").lower()
+            aliases = {"figure": "fig", "图": "fig", "表": "table", "equation": "eq", "式": "eq"}
+            token = aliases.get(name, name) + match["label_id"].lower()
+        elif kind == "link":
+            token = token.rstrip(".,;:。；，")
+            while token.endswith(")") and token.count(")") > token.count("("):
+                token = token[:-1]
+        elif kind in {"number", "citation"}:
+            token = re.sub(r"\s+", "", token).replace("−", "-").replace("µ", "μ")
+        tokens[kind, token] += 1
+    return tokens
+
+
+def has_term(text, term):
     if not isinstance(term, str) or not term.strip():
-        return None
+        return False
     pattern = r"\s+".join(map(re.escape, term.split()))
-    return re.search(r"(?<![A-Za-z0-9_])" + pattern + r"(?![A-Za-z0-9_])" if term.isascii() else pattern, text, re.I)
-def quality(outline, draft, glossary, result, warn):
-    glossary = [e for e in glossary if isinstance(e, dict)] if isinstance(glossary, list) else []
-    sources = {str(s[k]): s["total_pages"] for s in outline.get("sources", []) if type(s.get("total_pages")) is int
-               for k in ("source_id", "prefix") if k in s}
-    def pages(text, source=None, uid=None):
-        for named, raw in PAGE.findall(text):
-            limit = sources.get(named) or sources.get(str(source)) or (max(sources.values()) if sources else 0)
-            if limit and not 1 <= int(raw) <= limit:
-                warn("page_out_of_range", f"p.{raw} outside 1–{limit}", unit_id=uid)
-    for text in string_values(result, page_fields=True):
-        pages(text)
-    expected = {u["unit_id"]: u for u in outline["units"]}
-    if list(draft) != [uid for uid in expected if uid in draft]:
-        warn("unit_order", "Draft contains an unknown or out-of-order unit")
-    done = 0
-    for uid, unit in expected.items():
-        source, (original, translation, rationale) = unit["source_text"], draft.get(uid, ("", "", ""))
-        if not translation or re.search(r"⟦\s*(?:未译|untranslated)", translation, re.I):
-            warn("missing_unit", "Translation missing or marked unresolved", unit_id=uid)
+    if term.isascii():
+        pattern = r"(?<![A-Za-z0-9_])" + pattern + r"(?![A-Za-z0-9_])"
+    return bool(re.search(pattern, text, re.I))
+
+
+def unit_pairs(drafts, result, slots):
+    aligned = result.get("alignment")
+    for row in aligned if isinstance(aligned, list) else []:
+        if isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("unit_id", "translation")):
+            yield row["unit_id"], row["translation"]
+    for visible in drafts:
+        blocks = re.split(ANCHOR, visible)
+        for label, section, para, text in zip(blocks[1::4], blocks[2::4], blocks[3::4], blocks[4::4]):
+            key = label.replace(" ", "").replace("–", "-").replace("—", "-").lower()
+            ids = slots.get((key, section.strip().casefold(), int(para or 0)), [])
+            translated = re.sub(r"(?m)^\s*(?:>|#{1,6}\s)[^\n]*", "", text).strip()
+            if len(ids) == 1 and translated:
+                yield ids[0], translated
+
+
+def quality(outline, work, result, drafts, glossary, warn):
+    expected, slots, pages = {}, defaultdict(list), set()
+    for unit in outline["units"]:
+        uid, loc = unit["unit_id"], unit["anchor"]
+        if loc.get("kind") in {"heading", "folio"}:
             continue
-        done += 1
-        pages(rationale, unit.get("source_id"), uid)
-        if source.split() != original.split() or not rationale:
-            warn("evidence_alignment", "Check original excerpt and rationale", unit_id=uid)
-        for (kind, token), count in (protected(source) - protected(translation)).items():
-            warn("protected_token_missing", f"{kind} {token} × {count}", unit_id=uid)
+        expected[uid] = unit
+        label = f"p.{loc['page']}" if "page" in loc else f"l.{loc.get('line_start')}-{loc.get('line_end')}"
+        section = loc.get("section", "").casefold()
+        slots[label, section, 0].append(uid)
+        if loc.get("paragraph"):
+            slots[label, section, loc["paragraph"]].append(uid)
+    maximum = max((s.get("total_pages", 0) for s in outline.get("sources", [])), default=0)
+    for text in drafts:
+        if UNTRANSLATED.search(text):
+            warn("untranslated", "Review the marked gap in the draft")
+        for match in ANCHOR.finditer(text):
+            if page := PAGE.fullmatch(match[1]):
+                lo, hi = int(page[1]), int(page[2] or page[1])
+                if hi < lo or maximum and not 1 <= lo <= hi <= maximum:
+                    warn("page_review", f"Check physical page range {match[1]}")
+                elif hi - lo <= 2000:
+                    pages.update(range(lo, hi + 1))
+    missing = {u["anchor"]["page"] for u in expected.values() if "page" in u["anchor"]} - pages
+    if pages and missing:
+        warn("coverage_review", f"Check indexed pages against requested scope: {sorted(missing)}")
+    for item in outline.get("issues", []):
+        warn("source_review", item.get("detail", ""), page=item.get("page"), source_id=item.get("source_id"))
+    corpus = (work / READING).read_text(encoding="utf-8").split("\n") if (work / READING).is_file() else []
+    seen = set()
+    for uid, translation in unit_pairs(drafts, result, slots):
+        if uid not in expected or UNTRANSLATED.search(translation):
+            warn("alignment_review", "Check unresolved or unknown anchor", unit_id=uid)
+            continue
+        if uid in seen:
+            continue
+        seen.add(uid)
+        unit = expected[uid]
+        start, stop = unit.get("work_lines", (1, 0))
+        body = unit.get("source_text") or "\n".join(corpus[start - 1:stop])
+        if not body:
+            continue
+        for (kind, token), count in (protected(body) - protected(translation)).items():
+            warn("protected_token_review", f"{kind} {token} × {count}", unit_id=uid)
         for entry in glossary:
-            term, target, aliases = (entry.get(k) for k in ("source_term", "target_term", "source_variants"))
-            terms = [term, *aliases] if isinstance(aliases, list) else [term]
-            if any(term_hits(source, alias) for alias in terms) and not term_hits(translation, target):
-                warn("term_drift", f"{term} → {target}", unit_id=uid)
-        for cue, pattern in CUES.items():
-            if len(re.findall(pattern, source, re.I)) != len(re.findall(pattern, translation, re.I)):
-                warn("qualifier_review", cue, unit_id=uid)
-    return {"expected": len(expected), "translated": done}
+            if isinstance(entry, dict) and entry.get("target_term"):
+                src, target = entry.get("source_term"), entry["target_term"]
+                variants = entry.get("source_variants")
+                terms = [src] + (variants if isinstance(variants, list) else [])
+                if any(has_term(body, term) for term in terms) and not has_term(translation, target):
+                    warn("term_review", f"{src} → {target}", unit_id=uid)
+        for key, cue in CUES.items():
+            if bool(re.search(cue, body, re.I)) != bool(re.search(cue, translation, re.I)):
+                warn("qualifier_review", key, unit_id=uid)
+    return dict(indexed_units=len(expected), aligned_units=len(seen), anchored_pages=sorted(pages))
+
+
 def verify(args):
-    sys.dont_write_bytecode = True
-    from parse_source_pro import INPUT, OUTPUT, atomic_json, issue, protected_path, read_json
     output, work = args.output_dir.resolve(), args.work_dir.resolve()
-    if work.is_relative_to(output) or any(protected_path(args.work_dir, root) for root in (INPUT, OUTPUT)):
-        print("Use a work directory outside inputs and final output", file=sys.stderr)
-        return 1
-    report = {"errors": [], "warnings": [], "coverage": None}
+    if any(under(args.work_dir, root) for root in (output, INPUT, OUTPUT)):
+        raise ValueError("Use a work directory outside inputs and final output")
+    report = dict(errors=[], warnings=[], coverage=None)
+
     def sink(level):
-        return lambda code, detail, **loc: report[level].append(issue(code, detail, **loc))
+        def emit(code, detail, **loc):
+            report[level].append(dict(code=code, detail=detail, **loc))
+        return emit
+
     fail, warn = sink("errors"), sink("warnings")
-    def check_text(strings, path):
-        suspect = False
-        for value in strings:
-            if INVALID_TEXT.search(value):
-                fail("output_garbled", "Replacement character, NUL or unpaired surrogate", path=str(path))
-                return
-            suspect = suspect or bool(BAD_TEXT.search(value))
-        if suspect:
-            warn("glyph_review", "Review private-use or CID glyph against the original", path=str(path))
-    def load(path, sink=fail, object_only=True):
+
+    def check(text, name):
+        if "\ufffd" in text:
+            fail("replacement_character", "Decoded output contains U+FFFD", path=str(name))
+        elif SUSPECT_GLYPH.search(text):
+            warn("glyph_review", "Review private-use, CID or control glyphs", path=str(name))
+
+    def load(path, signal, final=False, mapping=True):
         try:
-            value = read_json(path)
-            if sink is fail:
-                check_text(string_values(value), path)
-            if object_only and not isinstance(value, dict):
+            value = parse_json(path.read_bytes())
+            if final:
+                check(json_text(value), path)
+            if mapping and not isinstance(value, dict):
                 raise ValueError("Expected a JSON object")
             return value
         except (OSError, ValueError, RecursionError) as exc:
-            sink("json_invalid", str(exc), path=str(path))
+            signal("json_invalid", str(exc), path=str(path))
             return {}
-    def artifact(ref, base, declared=False):
+
+    def artifact(ref):
+        if ref.startswith(("#", "http://", "https://", "doi:", "mailto:")):
+            return None
         try:
-            uri = urlsplit(ref)
-            if not declared and (uri.scheme or uri.netloc or not uri.path):
-                return None
-            path = (base / unquote(uri.path)).resolve()
-            if uri.scheme or uri.netloc or not uri.path or not path.is_relative_to(output) or not path.is_file():
-                raise ValueError("Missing or outside the output directory")
-            return path
-        except (OSError, ValueError, RuntimeError) as exc:
+            path = (output / local_path(ref)).resolve()
+            if path.is_relative_to(output) and path.is_file():
+                return path
+        except (OSError, RuntimeError, ValueError) as exc:
             fail("artifact_missing", str(exc), path=ref)
-    result_path = artifact("result.json", output, True)
-    result = load(result_path) if result_path else {}
-    outline = load(work / "source_outline.json", warn)
-    case = load(args.case_json) if args.case_json else outline
+            return None
+        fail("artifact_missing", "Expected a file inside the output directory", path=ref)
+        return None
+
+    final = artifact("result.json")
+    result = load(final, fail, final=True) if final else {}
+    outline_path = work / INDEX
+    outline = load(outline_path, warn if args.case_json else fail) if outline_path.is_file() else {}
+    case = load(args.case_json, fail) if args.case_json else outline
     cid, actual = case.get("case_id"), result.get("case_id")
-    if type(cid) not in (int, str) or not str(cid).strip() or type(actual) is not type(cid) or cid != actual:
+    if type(cid) not in (str, int) or not str(cid).strip() or type(cid) is not type(actual) or cid != actual:
         fail("case_id", "Missing or mismatched case_id")
-    if missing := sorted(RUNTIME - result.keys()):
-        fail("runtime_field", f"Missing Harbor result fields: {missing}")
+    for key in sorted(RUNTIME - result.keys()):
+        fail("runtime_field", "Missing Harbor result field", path=f"$.{key}")
     spec = case.get("output_contract", {})
-    contract(result, spec, fail, warn)
-    refs = set(artifact_paths(result)) | case_output_files(case)
+    for key in sorted(set(required_fields(spec)) - result.keys()):
+        fail("contract_required", "Missing required field", path=f"$.{key}")
+    output_declarations = {k: v for k, v in case.items() if k not in {"files", "artifacts"}}
+    refs = set(declared_files(result)) | set(declared_files(output_declarations, True)) | set(declared_files(spec, True))
     for ref in sorted(refs):
-        artifact(ref, output, True)
-    chosen = artifact(str(args.translation), output, True) if args.translation else output / "bilingual_translation.md"
-    draft, glossary, glossary_path = {}, [], output / "glossary.json"
+        artifact(ref)
+    chosen = artifact(str(args.translation)) if args.translation else None
+    drafts, glossary = [], result.get("glossary", [])
+
+    def draft(body, name):
+        visible, fence = markdown_view(body)
+        if fence:
+            fail("markdown_fence", "Unclosed Markdown fence", path=str(name))
+        drafts.append(visible)
+
+    for key in MANUSCRIPTS:
+        if isinstance(body := result.get(key), str):
+            draft(body, f"$.{key}")
     for path in sorted(output.rglob("*")):
-        if not path.is_file() or not path.resolve().is_relative_to(output):
+        suffix = path.suffix.lower()
+        if suffix not in TEXT_FILES | {".json"} or not path.is_file() or not path.resolve().is_relative_to(output):
+            continue
+        if path.resolve() == final:
+            continue
+        if suffix == ".json":
+            value = load(path, fail, final=True, mapping=False)
+            if path.name == "glossary.json":
+                glossary = value
             continue
         try:
-            suffix = path.suffix.lower()
-            if suffix == ".json" and path != output / "result.json":
-                value = load(path, object_only=False)
-                if path == glossary_path:
-                    glossary = value.get("entries", []) if isinstance(value, dict) else value
-            if suffix not in {".md", ".txt", ".tex", ".xml", ".tsv", ".csv"}:
-                continue
             body = path.read_text(encoding="utf-8-sig")
-            check_text((body,), path)
-            if suffix == ".md":
-                rows, visible, fence = sections(body, warn)
-                if fence:
-                    fail("markdown_fence", "Unclosed Markdown fence", path=str(path))
-                for matches in LINK.findall(visible):
-                    artifact(next(m for m in matches if m), path.parent)
-                if path == chosen or rows and not draft and not args.translation and not chosen.is_file():
-                    draft = rows
+            check(body, path)
+            if suffix in {".md", ".markdown"} or path == chosen:
+                draft(body, path)
         except (OSError, ValueError) as exc:
             fail("output_invalid", str(exc), path=str(path))
-    if isinstance(outline.get("units"), list) and same(outline.get("case_id"), cid):
+    if outline.get("case_id") == cid and isinstance(outline.get("units"), list):
+        if isinstance(glossary, dict):
+            glossary = glossary.get("entries")
         try:
-            report["coverage"] = quality(outline, draft, glossary, result, warn)
-        except (AttributeError, KeyError, TypeError, ValueError) as exc:
-            warn("outline_invalid", str(exc))
+            report["coverage"] = quality(outline, work, result, drafts, glossary if isinstance(glossary, list) else [], warn)
+        except (OSError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            warn("outline_review", str(exc))
     report["status"] = "error" if report["errors"] else "success"
     work.mkdir(parents=True, exist_ok=True)
-    atomic_json(work / "verify_report.json", report)
+    atomic_text(work / "verify_report.json", json_text(report))
+    print(f"{report['status']}: {len(report['errors'])} errors, {len(report['warnings'])} warnings")
     return int(bool(report["errors"]))
-if __name__ == "__main__":
+
+
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mounted, local = Path("/input/case.json"), Path("case.json")
-    default_case = local if local.is_file() and not mounted.is_file() else mounted
-    parser.add_argument("--case-json", type=Path, default=default_case)
+    mounted = INPUT / "case.json"
+    local = Path("case.json")
+    parser.add_argument("--case-json", type=Path, default=local if not mounted.is_file() and local.is_file() else mounted)
     parser.add_argument("--standalone", dest="case_json", action="store_const", const=None)
-    for key, default in (("work-dir", Path("/app/work")), ("output-dir", Path("/app/output")), ("translation", None)):
-        parser.add_argument("--" + key, type=Path, default=default)
-    sys.exit(verify(parser.parse_args()))
+    parser.add_argument("--work-dir", type=Path, default=WORK)
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT)
+    parser.add_argument("--translation", type=Path)
+    try:
+        return verify(parser.parse_args())
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

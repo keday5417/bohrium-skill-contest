@@ -1,0 +1,25 @@
+{
+  "example": "Illustrative Examples A and B. Synthetic content only.",
+  "common": {
+    "sources": [
+      {"source_id":"calibration","path":"source.md","locator":{"line":1,"end_line":1},"unit_id":"S01-U0001"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":3,"end_line":3},"unit_id":"S01-U0002"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":5,"end_line":5},"unit_id":"S01-U0003"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":7,"end_line":7,"column":1},"unit_id":"S01-U0004:R01:C01"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":7,"end_line":7,"column":2},"unit_id":"S01-U0004:R01:C02"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":9,"end_line":9,"column":1},"unit_id":"S01-U0004:R02:C01"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":10,"end_line":10,"column":1},"unit_id":"S01-U0004:R03:C01"},
+      {"source_id":"calibration","path":"source.md","locator":{"line":3,"end_line":3},"unit_id":"S01-U0002","quote":"Cross validation may reduce drift."}
+    ],
+    "change_records": [],
+    "self_check": {"expected_units":7,"translated_units":7,"verbatim_units":2,"unresolved_units":0,"required_gaps":0,"table_cells_checked":6,"table_cells_mismatched":0,"protected_expected":2,"protected_restored":2,"term_occurrences":1,"term_consistent":1,"term_exceptions":0,"quotes_checked":1,"quotes_mismatched":0,"qa_errors":0,"qa_warnings":1}
+  },
+  "success": {
+    "result": {"case_id":"illustrative-calibration-complete","status":"success","uncertainty":[],"translation_path":"calibration.md"},
+    "manuscript": "**S01-U0001 · source.md#L1**\n\n# Sensor calibration\n\n# 传感器校准\n\n**S01-U0002 · source.md#L3**\n\nCross validation may reduce drift. The estimated offset is $x_i$ [1].\n\n交叉验证可能减少漂移。估计偏移为 $x_i$ [1]。\n\n**S01-U0003 · source.md#L5**\n\nTable 1. Readout after calibration.\n\n表 1. 校准后的读数。\n\n| Condition | Drift (mV) |\n| --- | --- |\n| Reference | 2.50 |\n| Follow-up | ND |\n\n| 条件 | 漂移（mV） |\n| --- | --- |\n| 参照组 | 2.50 |\n| 随访组 | ND |\n\n## References\n\n[1] Example Lab. Calibration notes. 2024.\n"
+  },
+  "partial": {
+    "result": {"case_id":"illustrative-calibration-missing","status":"partial","uncertainty":[{"code":"MATERIAL_MISSING","detail":"declared file is absent","locator":{"pages":[1]},"source_id":"continuation","path":"continuation.pdf","required":true}],"translation_path":"available.md","self_check":{"required_gaps":1,"qa_warnings":2}},
+    "manuscript": "# 传感器校准\n\n交叉验证可能减少漂移。估计偏移为 $x_i$ [1]。\n\n表 1. 校准后的读数。\n\n| 条件 | 漂移（mV） |\n| --- | --- |\n| 参照组 | 2.50 |\n| 随访组 | ND |\n\n## References\n\n[1] Example Lab. Calibration notes. 2024.\n"
+  }
+}

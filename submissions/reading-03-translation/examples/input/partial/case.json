@@ -1,0 +1,16 @@
+{
+  "case_id": "illustrative-calibration-missing",
+  "materials": [
+    {"path": "source.md", "source_id": "calibration"},
+    {"path": "continuation.pdf", "source_id": "continuation", "pages": [1]}
+  ],
+  "translation_mode": "monolingual",
+  "target_language": "zh",
+  "glossary": [{"term_id": "T01", "source_forms": ["cross-validation"], "target": "交叉验证"}],
+  "output_contract": {
+    "direct_fields": {"translation_path": {"type": "string", "const": "available.md"}},
+    "required": ["status", "uncertainty"],
+    "properties": {"status": {"enum": ["success", "partial"]}},
+    "required_artifacts": ["available.md"]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "case_id": "illustrative-calibration-complete",
+  "materials": [{"path": "source.md", "source_id": "calibration"}],
+  "translation_mode": "bilingual",
+  "target_language": "zh",
+  "glossary": [{"term_id": "T01", "source_forms": ["cross-validation"], "target": "交叉验证"}],
+  "output_contract": {
+    "direct_fields": {"translation_path": {"type": "string", "const": "calibration.md"}},
+    "required": ["status", "sources"],
+    "properties": {"status": {"enum": ["success", "partial"]}},
+    "required_artifacts": ["calibration.md"]
+  }
+}

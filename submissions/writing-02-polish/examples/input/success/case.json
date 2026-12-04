@@ -1,0 +1,17 @@
+{
+  "case_id": "illustrative-optical-edit",
+  "sample_label": "Illustrative Example A",
+  "manuscript": "draft.md",
+  "output_contract": {
+    "result_schema": {
+      "type": "object",
+      "required": ["polished_text", "manuscript_path", "evidence_version"],
+      "properties": {
+        "polished_text": {"type": "string", "minLength": 1},
+        "manuscript_path": {"const": "polished.md"},
+        "evidence_version": {"const": 1}
+      }
+    },
+    "artifacts": [{"field": "manuscript_path", "type": "markdown"}]
+  }
+}

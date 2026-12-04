@@ -1,0 +1,20 @@
+{
+  "sample_label": "Illustrative Example A",
+  "terms": [
+    {
+      "id": "reference-trace",
+      "preferred": "reference trace",
+      "accepted": ["RT"],
+      "variants": ["control trace", "control"]
+    }
+  ],
+  "exceptions": [
+    {
+      "term": "reference-trace",
+      "sentence_id": "S004",
+      "variant": "control",
+      "quote": "to control stray light",
+      "reason": "Control is the shutter's action in this sentence."
+    }
+  ]
+}

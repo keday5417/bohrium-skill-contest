@@ -1,0 +1,90 @@
+{
+  "case_id": "illustrative-optical-edit",
+  "status": "success",
+  "sample_label": "Illustrative Example A",
+  "polished_text": "# Abstract\n\nThe optical bench may detect a 2.50 mV shift in the reference trace (RT) at 40 Hz (Fig. 2) [4]. We did not observe a significant shift in the comparison trace.\n\n# Methods\n\nThe reference trace was acquired at 40 Hz. A shutter was used to control stray light. For each trace, the offset is computed as $d = y - y_0$.\n",
+  "manuscript_path": "polished.md",
+  "evidence_version": 1,
+  "sources": [
+    {
+      "path": "draft.md",
+      "sentence_id": "S001",
+      "section": "Abstract",
+      "line": 3,
+      "quote": "a 2.50 mV shift in the reference trace (RT) at 40 Hz (Fig. 2) [4]"
+    },
+    {
+      "path": "draft.md",
+      "sentence_id": "S002",
+      "section": "Abstract",
+      "line": 3,
+      "quote": "We did not observe a significant shift in the comparison trace."
+    },
+    {
+      "path": "draft.md",
+      "sentence_id": "S005",
+      "section": "Methods",
+      "line": 7,
+      "quote": "$d = y - y_0$"
+    }
+  ],
+  "uncertainty": [],
+  "change_records": [
+    {
+      "sentence_id": "S001",
+      "before": "The optical bench may detects a 2.50 mV shift in the reference trace (RT) at 40 Hz (Fig. 2) [4].",
+      "after": "The optical bench may detect a 2.50 mV shift in the reference trace (RT) at 40 Hz (Fig. 2) [4].",
+      "edit_type": "grammar",
+      "reason": "Use the base form after may and preserve the reported precision and references."
+    },
+    {
+      "sentence_id": "S003",
+      "before": "The control trace was acquired at 40 Hz.",
+      "after": "The reference trace was acquired at 40 Hz.",
+      "edit_type": "term",
+      "reason": "Apply the task glossary to the same reference trace in Methods."
+    },
+    {
+      "sentence_id": "S005",
+      "before": "For each trace, the offset are computed as $d = y - y_0$.",
+      "after": "For each trace, the offset is computed as $d = y - y_0$.",
+      "edit_type": "grammar",
+      "reason": "Match the verb to the singular offset, preserving the defining expression."
+    }
+  ],
+  "self_check": {
+    "analysis": {
+      "sources": 3,
+      "documents": 1,
+      "paragraphs": 2,
+      "sentences": 5,
+      "diagnostics": 0
+    },
+    "verify": {
+      "status": "success",
+      "errors": 0,
+      "warnings": 0,
+      "artifacts": 1
+    },
+    "audit": {
+      "ok": true,
+      "counts": {
+        "error": 0,
+        "warn": 0,
+        "info": 1
+      },
+      "metrics": {
+        "source_sentences": 5,
+        "revised_sentences": 5,
+        "aligned_sentences": 5,
+        "changed_sentences": 3,
+        "change_records_valid": 3,
+        "quotes_checked": 3,
+        "quotes_valid": 3
+      },
+      "by_code": {
+        "TERM_EXCEPTION": 1
+      }
+    }
+  }
+}

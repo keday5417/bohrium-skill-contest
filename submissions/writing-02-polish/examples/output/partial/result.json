@@ -1,0 +1,35 @@
+{
+  "case_id": "illustrative-missing-section",
+  "status": "partial",
+  "sample_label": "Illustrative Example B",
+  "edited_text": "# Methods\n\nThe holder was positioned 8 mm from the screen.\n",
+  "scope_remaining": [
+    "Limitations"
+  ],
+  "sources": [
+    {
+      "path": "available.md",
+      "sentence_id": "S001",
+      "section": "Methods",
+      "line": 3,
+      "quote": "The holder were positioned 8 mm from the screen."
+    }
+  ],
+  "uncertainty": [
+    {
+      "kind": "missing_material",
+      "path": "limitations.md",
+      "scope": "Limitations",
+      "detail": "The case lists this section and the input directory has no corresponding file. Request the original section."
+    }
+  ],
+  "change_records": [
+    {
+      "sentence_id": "S001",
+      "before": "The holder were positioned 8 mm from the screen.",
+      "after": "The holder was positioned 8 mm from the screen.",
+      "edit_type": "grammar",
+      "reason": "Use the singular form for the holder and retain the distance and reference point."
+    }
+  ]
+}

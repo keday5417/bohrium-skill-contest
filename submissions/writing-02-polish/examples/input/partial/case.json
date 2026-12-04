@@ -1,0 +1,8 @@
+{
+  "case_id": "illustrative-missing-section",
+  "sample_label": "Illustrative Example B",
+  "manuscripts": ["available.md", "limitations.md"],
+  "output_contract": {
+    "direct_fields": {"edited_text": "string", "scope_remaining": "array"}
+  }
+}

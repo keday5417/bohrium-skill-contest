@@ -1,48 +1,29 @@
-# 学术语言润色 v3.0
+# 学术语言润色 4.0
 
-用于中文、英文或双语的期刊论文、学位论文、基金申请书、审稿回复和摘要。交付编辑后的完整文本、可定位的逐句修改记录，以及原材料缺口。运行 Agent 负责理解证据、编辑、回读和落盘。脚本负责建立工作台和验收已保存的结果。
+用实际稿件做句级润色。在同一条工作流中保存可编辑全文、原文锚点、逐句记录和缺口说明。在 Harbor 中读 `/input`，用 `/app/work`，向 `/app/output` 交付。独立运行可选普通目录。复制本技能目录即可使用。三个 CLI 依赖 Python 3.9+ 标准库，在支持 POSIX 文件锁的系统运行。PDF 读取用 Poppler 的 `pdftotext` 或已安装的 PyMuPDF，DOCX 读取用可选的 `python-docx`。扫描件需从实际页核实后提供带页锚的文本。
 
-## 安装与运行
+## 入口和数据
 
-将这七个文件原样复制到技能目录。Harbor 会将技能安装到 `/skills/weekly-skill` 并提供 `/input/case.json`、任务说明和实际材料。独立运行需要 Python 3.9 或更高版本，文本和 JSON 功能使用标准库。PDF 优先使用系统 Poppler 的 `pdftotext`，否则尝试已安装的 PyMuPDF（`fitz`）。DOCX 提取需要可选的 `python-docx`。依赖缺失时，可用具备可复核页码或段落锚点的文本副本完成相应部分，并说明提取方式。工具不进行 OCR。
+| 阶段 | 输入及选项 | 输出 |
+| --- | --- | --- |
+| 识别案例 | 分析器 `probe` 或 `--probe`、`--case-json`、`--task-md` | 字段、产物声明、文件可用性、工作区墙钟 |
+| 建索引 | 分析器 `analyze`、可重复的 `--input`、`--reference`、`--term` | `manuscript_index.json`、`manuscript_units.md` |
+| 分批读 | 分析器 `slice`、`--batch`、`--batch-size`、`--range`、`--section`、`--grep` | 有界 JSON 切片 |
+| 审计 | 审计器 `--polished` 或 `--text-field`、`--result`、`--glossary` | `polish_audit.json` |
+| 发布 | 验证器 `deliver`、`--artifact SOURCE=DESTINATION`、`--result` | 复制明确指定的稿件、表或预览，最后落盘阶段 JSON |
+| 终结 | 验证器 `finalize`、`--audit`、可选 `--status` | 校验候选结果，通过后更新交付 `result.json` |
+| 终审 | 验证器 `verify` 或省略子命令 | 工作区的 `verify_report.json` |
 
-在任意普通工作目录中，按照 [最小调用示例](examples/minimal_example.md) 准备案例及稿件。`$SKILL` 指本技能根目录。现有案例 JSON 可显式传给两个工具，本地材料传 `--input`。两个工具的默认工作目录均为 `/app/work`，可指定任意可写工作目录，`/app/output` 和 `/input` 及其子目录除外，解析后指向这两处的别名也会拒绝。工作台应作为该案例的专用工作目录。
+本案例的 ID 随索引保存。保持输入文件顺序、UTF-8 文本及原稿版本一致，以句 ID、段 ID、节和实际行或页复核。JSON 叶额外保留 `json_path` 数组。PDF 行号相对提取页，DOCX 保留逻辑段或表格单元格坐标。解析位置按当前解码文本块计数。若将取出的段落另存为输入，原件到摘录的关系在来源记录中保留。用 `--input` 指定明确选择的稿件，用 `--reference` 加入要逐字回查的证据文件。
 
-~~~sh
-PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL/scripts/analyze_manuscript_pro.py" \
-  --case-json case.json --task-md task.md --input draft.md \
-  --reference terminology.md --term 'sampling rate' --work-dir work
-# Agent reads the source, edits it, and saves the manuscript and result.json to output/.
-PYTHONDONTWRITEBYTECODE=1 python3 "$SKILL/scripts/verify_polish_pro.py" \
-  --case-json case.json --work-dir work --out-dir output --polished output/polished.md
-~~~
+## 对齐和记录
 
-分析器还支持独立 `--input draft.md`，以及可重复的 `--input`、`--reference` 和 `--term`。在案例模式省略 `--input` 时尝试发现明确标为稿件的本地文件和内嵌文本。遇到路径不明、多个版本或案例有多个材料时，请先读任务并显式传实际目标。`--task-md`、`--reference` 记录文件指纹，Agent 仍需读取它们。若契约内容只在运行案例中提供，以实际案例字段为准。
+多稿按索引中的文档顺序重复传 `--polished`。单份内联稿用 `--text-field` 指定真实结果键，默认 Markdown，亦可选 `--text-format txt` 或 `tex`。按任务只交指定节时，用 `--section` 限定审计范围并在交付说明中写明。记录可通过 `--result` 读取，或用 `--records` 另传数组。契约有指定记录键时可传 `--records-field` 和 `--sources-field`。逐字引文在来源和改动记录中都可用 `quote`。锚点可与引文同层或放在 `anchor` 对象中。优先使用 `sentence_id`，跨句时用 `paragraph_id`，并按材料附 `path`、`source_id`、`line` 或 `page`。同一引文在锚定范围内应能唯一回找。
 
-## 工作台与来源
+审计先找有完整记录的对应句，再比正文同文句与局部相似句。实质译写、拆合和跨段组织需要明确对应关系。补齐记录后按文件重新审计。每个术语的首选与放行变体在 `terms` 中维护。形近误用按 `variants` 检出。合法义项例外用 `term`、来源 `sentence_id`、`variant`、`reason` 和可选的改文子串 `quote`，每次命中保留痕迹。例外格式及操作见 [可运行示例](examples/minimal_example.md)。
 
-| 文件 | 如何使用 |
-| --- | --- |
-| `manuscript_workbench.md` | 浏览来源角色、缩写位置、段落与句子摘录及首读线索。按段落挑选原稿内容，回看精确位置。 |
-| `invariants.json` | 查实际来源指纹、句 ID、行号或 PDF 页、JSON 键路径、DOCX 逻辑段落/表格位置、精确原句和锁定项。 |
-| `verify_report.json` | 每次验证的 `passed`、`errors[]`、`warnings[]`。需要复核的文字改动到本次报告定位。 |
+## 交付契约和退出码
 
-`source_id` 在本次同序输入中可复用，以文件名称、相对路径映射和 SHA-256 关联原件。内嵌材料的指纹对应提取字符串的 UTF-8 字节，案例来源另有整份文件的指纹。文本行号属于源文件，PDF 和 JSON 的行号分别相对于页或相应文本叶。格子索引采用逻辑表、行、列。句偏移基于当前文本块的字符，端点为左闭右开。标题和围栏可在原件中核对。保留完整原文件用于编辑，保持围栏、脚注和未纳入正文索引的结构。
+支持常见 JSON Schema 与 `schema`、`result_schema`、`json_schema` 包裹式声明，以及 `direct_fields`、`fields`、`required_fields`、`required_keys`、`output_fields` 或字段数组。额外关键字交给编辑者依据原契约复核。产物可声明在 `artifacts`、`output_artifacts`、`required_artifacts`、`files`、`deliverables` 中。条目可为路径、路径对象或按角色命名的映射。契约条目可用 `field` 指向结果中的产物路径。纯产物类型用于提示所需格式。声明路径按结果目录解释，越界路径及指向目录外的符号链接会被拦截。
 
-数字清单记录原始数字、单位、书写值、小数位和科学计数法指数。引用和公式保留词形。限定、因果和否定记录匹配词及附近上下文，供人工核对作用域。术语账以明确输入的 `--term`、复用词和原文疑似定义作为候选。大小写缩写和英文首字母长形均需用材料核实，词形命中和数量是线索。手动确认章、摘要与图注各自的首现。PDF 的错列、公式字形、重复页眉与脚注，以及 DOCX 修订标记、文本框、页眉、公式、嵌套表格和合并单元格都需要回原件。
-
-## 已保存的结果
-
-将可编辑稿放入结果目录。正文格式由题目指定，必要时同步交付双语对照、术语账、审稿回复或可视预览。在 `result.json` 声明 `case_id`、`status`、`sources`、`uncertainty`、`change_records` 和输入契约要求的其他字段。契约允许时可镜像原 `output_contract`。逐句编辑记录写实际原句、落盘改句和理由。属于来源和改动的证据放在记录里，稿件应能独立交付。
-
-`--result` 可指定结果 JSON。`--out-dir` 默认为 `/app/output`。在该默认目录下省略 `--case-json` 时读取 `/input/case.json`。独立模式可使用本地 `--out-dir`，缺省案例时只校验运行字段和已声明产物。声明的产物路径相对于结果 JSON 的目录，也可使用该目录内的绝对路径。产物清单支持字符串、路径对象、数组和以产物名为键的映射，路径对象使用 `path`、`file_path`、`relative_path` 等字段。契约层的 `artifacts`、`output_artifacts`、`deliverables`、`files` 可列需要存在的文件。结果层可列实际产物。
-
-脚本支持字段清单、直接字段映射和常用 JSON Schema 形式（可通过 `schema`、`json_schema` 或 `result_schema` 封装）。校验字段是否存在、类型、嵌套属性和数组项、常量、枚举及常见上下界。表述更复杂的契约以原始声明执行，并用对应规范人工验证。`verify_report.json` 报告中的契约错误需要阅读细节。标准布尔与数字在数值类型、`const`、`enum` 和标识比较中都区分。
-
-## 验收边界
-
-退出码 1 表示存在硬门禁错误。JSON、契约、标识、声明文件、乱码及 Markdown 围栏和 LaTeX 环境配对在硬门禁内。退出码 0 表示硬门禁通过，仍须回读 `warnings[]`。验证器在工作目录写报告，稿件及结果由 Agent 保存。命令用法和工作区不可用属于工具运行错误。
-
-逐句记录中的原句与改句可做逐条词形比较。分析工作台为单篇原稿且可选定唯一稿件时，再做全文检查。多稿可分别建立工作台后配对检查。双语、多个衍生产物、文字表格或纯 JSON 正文的对齐由编辑者直接复核。机器提示能指出词形变化，归属、有效数字、否定作用域、格式等义和术语含义需要按原句和来源确认。格式修改经原任务许可且证据项保持时，在记录中写清依据。
-
-最终成功状态由编辑者复核后写入。自动通过可以同时伴有编辑警告，所有警告都应结合稿件处理。关于质量、返修成本与增益的复核方式见 [同材料对照](references/self_eval_benchmark.md)。
+审计退出 1 表示发现保真 error，退出 2 表示输入或调用无效。终审退出 1 表示结构硬门禁失败，退出 0 时读 `warnings[]` 决定稿件质量。图片、PDF、DOCX 等显式文件检查存在性和读取状态，内容由编辑者查看实物。结果状态来自真实工作完成度，`finalize` 按显式状态值落盘。发布前准备所有复制文件，逐个原子替换并最后发布 JSON。按照案例使用独立工作区和输出目录，保持同一套材料和记录。

@@ -1,0 +1,45 @@
+{
+  "case_id": "illustrative-label-lines",
+  "status": "success",
+  "example_tag": "Illustrative Example",
+  "style_code": 1,
+  "sections": [
+    {"name": "引言", "path": "sections/introduction.md"},
+    {"name": "相关工作", "path": "sections/related_work.md"}
+  ],
+  "citations": [
+    {"cite_key": "qiu2020", "authors": ["Lina Qiu", "Devi Rao"], "year": "2020", "venue": "Illustrative Museum Imaging Notes"},
+    {"cite_key": "marin2022", "authors": ["Eva Marin"], "year": "2022", "venue": "Illustrative Label Digitization Workshop"}
+  ],
+  "gap_sources": [
+    {"kind": "gap", "cite_key": "qiu2020", "claim": "有色边框仍待验证", "source_anchor": {"path": "route_notes.md", "line": 6}, "quote": "作者未在有色标签边框上验证行投影。"},
+    {"kind": "gap", "cite_key": "marin2022", "claim": "掩膜范围与行定位误差属于不同的评估对象", "source_anchor": {"path": "route_notes.md", "line": 11}, "quote": "作者只检查掩膜范围，未评估文本行边界。"}
+  ],
+  "sources": [
+    {"kind": "background", "claim": "馆内流程先定位文字行", "anchor": "paper_notes.txt:L2", "quote": "馆内先定位植物标本标签上的文字行，再将该区域交给抄录人员。"},
+    {"kind": "paraphrase", "cite_key": "qiu2020", "claim": "以灰度行投影定位文字行", "anchor": "route_notes.md:L4", "quote": "用灰度行投影定位等宽排版中的文本行。"},
+    {"kind": "paraphrase", "cite_key": "marin2022", "claim": "生成掩膜后由人工框选", "anchor": "route_notes.md:L9", "quote": "先按标签颜色生成掩膜，再将区域交给人工框选。"},
+    {"kind": "contribution", "claim": "固定色域掩膜接续行投影", "anchor": "paper_notes.txt:L3", "quote": "先生成固定色域掩膜，再计算行投影。"},
+    {"kind": "contribution", "claim": "采用固定灯位样张记录行边界误差", "anchor": "paper_notes.txt:L4", "quote": "在 24 张固定灯位的样张上记录每图行边界绝对像素误差。"}
+  ],
+  "uncertainty": ["变化灯位及路线间误差差值未评估，结论限于所述条件。"],
+  "change_records": [
+    {"location": "引言 / 研究空白", "reason": "按有色边框条件和行边界指标界定本文问题。"}
+  ],
+  "custom_extra": {"application": "固定灯位抄录流程"},
+  "self_check": {
+    "verification": "success",
+    "audit_status": "passed",
+    "warning_count": 0,
+    "files_checked": 2,
+    "sections_covered": ["background", "related_work", "gap", "contributions"],
+    "audit_counts": {
+      "mentions": 4,
+      "distinct_cited": 2,
+      "omitted_core": 0,
+      "quote_checks": 7,
+      "quote_mismatches": 0,
+      "warnings_by_code": {}
+    }
+  }
+}

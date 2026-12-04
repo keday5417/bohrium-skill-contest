@@ -1,107 +1,152 @@
 ---
 name: academic-intro-related-writer
-description: >-
-  用科研底稿写作、改写或核对论文引言与相关工作。将背景收束到可检验的约束，按主题比较研究路线，结合原文推导空白，并把贡献、引文和正文证据逐条对齐。适用于起草引言、整理相关工作、补引文、核查贡献及 LaTeX/Markdown 体例转换。
+description: 依据实际科研材料撰写、改写或核查学术引言与相关工作，比较技术路线，追溯研究空白与贡献，核对引文和原文摘录，并交付可编辑的章节与结构化证据。
 ---
 
 # 引言与相关工作写作
 
-## 开始与交付
+Harbor 把本 Skill 安装在 `/skills/weekly-skill`。运行时先读 `/input/task.md` 和 `/input/case.json`，在 `/app/work` 整理证据和暂存稿件，在 `/app/output` 交付可编辑稿与 `result.json`。逐项保留原样的 `case_id`、`status`、`sources`、`uncertainty`、`change_records`，以及案例 `output_contract` 所有要求的业务字段。状态、来源和修改记录写实际情况。素材以实际输入文件或论文原件为准。
 
-- 先读 `/input/task.md` 和 `/input/case.json`。标出写作动作、受众、语言、篇幅、稿件范围、待保留内容、引文规范和原始 `output_contract`。以实际材料和任务约束确定科研语境。
-- 在 `/app/work` 运行 `python3 /skills/weekly-skill/scripts/extract_lit_pro.py`。先读 `lit_digest.md` 找方向，再凭 `source_index.json` 的路径、指纹和锚点回读原件。读取有疑的 PDF 页时用可用工具渲染或 OCR，并逐一核对数字、上下标和跨列顺序。
-- 把可编辑稿与 `result.json` 保存到 `/app/output`。按案例指定路径与结构填入业务字段，保留原 `case_id` 及 `status`、`sources`、`uncertainty`、`change_records`。在校对细节前由写作者保存一版有据稿及诚实的 `partial` 结果，记录待补任务和已有产物。
-- 复核后用 `python3 /skills/weekly-skill/scripts/verify_intro_pro.py` 检查最终写入版本。把 `/app/work/verify_report.json` 的 `errors` 修至为空，逐条核实 `warnings` 与任务范围。若任务已完成且关键主张证据齐备，将结果设为 `status="success"`，保存后再跑一次门禁。其余情况保留准确的部分完成或失败状态，说明实际影响。
-- [写作决策与复核模板](references/intro_rubric_and_patterns.md) 提供适用于长综述、分歧证据、有限摘要与双格式交付的写法。[自评方案](references/self_eval_benchmark.md) 用于独立读稿复核和公平对照。[最小示例](examples/minimal_example.md) 展示本地 CLI。
+`task.md` 决定写作动作、受众、语言、长度、体例、目标章节和修改范围。`output_contract` 决定结果键、结构、必填、类型、常量和文件声明，覆盖本页的示例字段与默认产物命名。案例要 LaTeX 时可直接交付 `\section{Introduction}` 和 `\section{Related Work}` 的完整内容。要 Markdown 时提供可编辑的对应章节。若要求内联正文，正文放入所指字段。若要求路径，先交付实际文件再引用路径。需要可编辑 Office、幻灯片或图表时，同时保留真实渲染预览。记录材料缺口、工具失败和任务未完成各自的影响。
 
-## 1. 背景漏斗｜从场景收束到能回答的问题
+每案预算为 **64 次模型请求、900 秒墙钟、每响应 16k tokens（16,384，含推理）**。第一次进 Shell 时保存统一的启动时间。按从开跑累计的秒数安排交付，随核心证据增量修订。
 
-- 用材料中可指认的主体、动作、对象和工况开篇。读者应该能说出某项数据、流程、决策或评价在什么条件下遇到何种具体困难，以及哪一步直接受影响。
-- 由领域脉络收束到技术、观察或推断约束。写清当前通常可做什么、这里多了哪个要求、为何已有条件不足以保证目标。每一步收窄一个实际维度，例如分辨率、适用人群、输入可得性、时间窗口或测量协议。
-- 引言中段将已知能力和剩余问题连起来。先给出共同问题，再预告哪几条相关工作路线与之最接近。段末用包含条件和目标的研究问题承接相关工作或本文方案。
-- 删除可以原封不动挪到别的论文的开场。把「广泛关注」「需求日益增长」换成来源可定位的流程约束或现实损失。信息不足时收缩开场的范围，读者仍能看到问题边界。
-- 审查隐蔽前提。把「流程昂贵且不可靠」拆为成本与可靠性两项，各自核对资源、评价对象与证据。材料只给观测或关联时，将因果留在研究假设中。
-- 采用简短的正向承接。上一段最后一句建立下一段的比较维度，下一段第一句直接进入该维度。紧篇幅下每一步可压成一句，背景与贡献仍应由同一问题贯穿。
-- 遇到原稿研究问题与方法边界不一致，先从方法和实验材料确认可回答的问题。将外层大问题保留为动机，把本论文承诺收束到已给方法能处理的对象和条件。
+| 时点 | 应完成的工作 |
+| --- | --- |
+| **≤150s** | 读任务和契约，登记核心文献与本文锚点，选定可以复核的比较轴和空白。未读取的页列待查。 |
+| **≤660s** | 写出任务要求的正文，保存依据已读证据完成的首版。关键材料仍缺时用案例允许的 `partial` 状态写明影响。 |
+| **≤780s** | 用审计定位引文、元数据和摘录差异，优先修正会改动事实、空白推导或贡献强度的句子。 |
+| **≤840s** | 保存当前最终稿，运行 `finalize` 和只读 `verify`，对照契约和产物。 |
+| **841–900s** | 保留已核实的产物，处理影响可读性和契约的剩余硬伤。 |
 
-## 2. Related Work｜总领段、主题聚类与覆盖对比矩阵
+## 在 Harbor 执行
 
-- 首先写总领段，明确文献共同解决的任务及分组主轴。以证据实际区分度选择问题设定、机制路线、关键假设、流程阶段或评价方式。优先选择能影响本文判断的轴。
-- 将每篇归入主要路线，再记录与其他路线重叠的具体机制。综述、学位论文、软件文档和实验原文的证据角色不同，用于解释不同层级的主张。
-- 每组按「共同机制 → 成立条件 → 代表证据 → 跨组取舍」展开。代表作提供细节，其他文献补足变体或边界。只有一篇时按已给方法对照，标明材料范围。
-- 建立覆盖对比矩阵，用路线或关键论文作行，列至少覆盖与本题实际相关的设定、机制、数据与评价、局限和定位。列的定义对所有行固定，原文用语差异写进单元格。
-- 单元格按实际证据写「明确支持」「原文明示限制」「材料未报告」「不可直接比较」。前两类附实际原文锚点。后两类说明缺的资料、单位、基线、总体或协议。单篇只报某工况时保留原限定。
-- 同名指标先检查分母、尺度、方向、采样划分和评价窗口。不同指标或基线用按原语境的描述性对照，只有统一口径才建立高低排名。
-- 先覆盖改变结论的最接近工作，再覆盖代表性路线、要求中的近期进展、反例和引用缺口。排除关键边缘工作时保留理由。材料范围过窄时明示综述范围。
-- 把矩阵中最重要的差异转写成段落。用同一评价轴连接两组，明确各自完成的环节、依赖的条件与剩余代价。表格或其来源映射按合同安放，正文保留可独立理解的比较。
-- 遇到相反结论，先在矩阵中分别记录测量对象、协议和版本，复核是否真在同一问题上冲突。能解释差异时，正文写出造成分歧的条件及其对本文设计的影响。
+### 1. 确认合同与可用证据
 
-## 3. Gap｜用反事实逐步推出范围内的空白
+```bash
+export PYTHONDONTWRITEBYTECODE=1
+W08_SKILL=/skills/weekly-skill
+W08_WORK=/app/work
+W08_STARTED_AT=$(date +%s)
+mkdir -p "$W08_WORK"
+cd "$W08_WORK"
+sed -n '1,160p' /input/task.md
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" probe --started-at "$W08_STARTED_AT"
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Contract --range 1:16
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Literature --range 1:35
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Paper --range 1:24
+```
 
-- 先写一条可定位的来源命题。回到最接近论文的正文、方法、图表或附录，提取它实际处理的对象、前提、过程和结论。仅看摘要时陈述限于摘要可见内容。
-- 推导使用「来源 → 现有能力 → 剩余困难 → 本文研究收益」。把现有方案代入本文工况，逐步确认其前提是否成立，指出哪个必要步骤、评价条件或可观测结论仍待解决。
-- 写出反驳阈值。假如另一篇论文已在相同定义、范围和协议下解决该困难，应缩小或删除原空白。对每条路线用最强的相关反例重查。保留能改变结论的冲突来源。
-- 区分共同限制、未覆盖场景、证据不足和结论冲突。未报告只是可见材料的范围。若已有方法处理了该场景但验证不足，把空白写成评估空白。若冲突可由协议解释，把空白写在明确的协议条件上。
-- 本文收益按阶段措辞。设计提供的是用于解决问题的机制，实验才支持在已测设置下得到的效果。未测收益写明待验证的对象与条件，避免把解决意图直接转述成结果。
-- 将关键主张区分为 `observed_fact`、`inference`、`author_judgment` 与 `unverified_or_missing`。对推断保留前提和可反驳条件，对判断指出责任主体，对缺口给出获取何种材料才能确认。
-- 采用三句压测。第一句承认已解决部分，第二句用明确条件指出残余问题，第三句交代本文怎样研究。删掉第二句的条件会改变主张时，把条件写在句中可见位置。
+任务较长时继续分段读完，直接查看 `case.json` 中的任务相关字段。`source_index.json` 保存输入文件指纹、原合同、排版线索、文献卡和本文候选锚点。按案例或任务声明的路径找原件。材料未声明时，探针发现输入目录中支持的文件。摘要及材料角色仅作导航，实际证据来自对应原文、设计底稿、结果或图表。题录卡里缺失的作者、年份、方法、指标和局限保留空值。额外的候选来源和未处理文件可在 `Files` 或 `Issues` 中定位。
 
-## 4. 贡献与引文｜逐句追到证据
+```bash
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Files --range 1:35
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Issues --range 1:25
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" read --section Literature --grep 'limitation|core' --range 1:24
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" clock --started-at "$W08_STARTED_AT"
+```
 
-- 贡献按问题组织。每条采用「执行了什么可核对的动作 → 对应哪个剩余困难 → 证据支持到哪里」。同条里的方法设计和实证效果各自挂锚点。
-- 建立贡献–证据对照，把沿用的技术、本文的新步骤、实证已验证和待验假设分清。对照关系可放正文、审稿附表或合同字段。设计对应方法节与实现，效果对应图表、实验条件和可追溯数据。
-- 重核量化结果的指标定义、单位、样本和分母、比较组、工况与取值方向。关联与因果、百分点与相对百分比、局部测量与整体结论分开表述。保留实际弱项和失败结果。
-- 将引文附在它实际支撑的分句后。同句有多项独立事实时拆分。同一句复合推断时对齐各前提，并注明这是作者的综合推断。
-- 核查引用身份和版本。以原文和库条目核对作者顺序、题名、年份、载体、准确引文键或编号、DOI 等实际可确认项。预印本、正式版、补充材料或文档更新对定位与实验结论有不同影响时，引用实际支持主张的版本。
-- 正式版与预印本同列时写清各自承担的主张。只有二手文献时将转述归于二手来源，将待回查的原研究和具体命题列入确认项。
-- `sources` 将稿中主张或表格行回连到真实路径、可核对的页/节/图表/行或 JSON 指针，可再附 `source_id` 与 SHA-256。PDF 物理页和原书页码不一致时标清各自含义。修订稿的 `change_records` 指出改了哪处、为何改、依据何在。
-- 只有摘要、材料冲突、乱码或实验缺失时，分别记录可确认范围、受影响的主张、当前处理及待确认项。对完整写作缺关键材料时优先交付有据版本，保留可编辑性。无结果的实验应写为计划或明确待验。
+原文过长时，把 `--source` 指向索引里的输入相对路径，再用 `--range 11:35` 读取。PDF 加 `--page 3` 读取第三个物理页。`--section` 可选标题，`--grep` 可作正则筛选，`--range` 按筛选后的匹配序号截取，打印的行号仍指原来源。PDF 抽取的行号是回找线索，正式引证优先附页、段、图表或节。复杂表格、图片型 PDF 或字体错映射需要在可用工具中检查原页。若页无法读取，将受影响的说法限定为其他材料能确认的范围。
 
-## 5. 定稿｜LaTeX、Markdown 与任务边界
+### 2. 从证据写到正文
 
-- 先稳定主张及引文映射，再调整语句和样式。需要双语或双格式时以同一套主张为底稿，逐条对比数字、术语、限定范围、语气强度、引用对象和表格含义。
-- 延续目标 LaTeX 体例的 `\cite` 系列、`\label`/`\ref` 与文献库配置。检查百分号、下划线、与号等文本转义。配对环境并核对真实标签。只有片段时随稿说明所需模板、宏包和引用命令。同环境可用时编译并查 unresolved citation/ref，按任务范围复核。
-- Markdown 按任务采用 Pandoc `[@key]`、顺序编号或作者年份。核对键大小写、编号顺序与并列组，验证表格管道、围栏、公式和行内引用。版本调整后双向核查正文及引用表，勿把图注标签当文献键。
-- 若原稿带现有编号或自定义宏，先了解交叉引用关系，再调整顺序或迁移格式。提供两种格式时，以一份已核对的主张和定位对应表检查转换前后。
-- 按要求选择正文、逐条修改、结构表、双语对照或证据核查。只改指定部分时保留其余内容及来源，建议留在修订记录。期刊体例未知时保留当前体例并记录待确认项。Office、幻灯片、图示按运行契约同时交可编辑文件和实际渲染预览。
-- 最后逆查最强效果陈述、最接近文献和反事实空白是否有对应定位，检查可提交稿里还剩哪些编辑占位。用三五句写清局限背后的实际证据问题，让下一位编辑知道从哪里继续。
+**背景漏斗。** 先给目标读者一个具体对象、输入和约束，接着写问题的重要后果、现有能力和剩余困难。每段应推进读者对同一研究问题的理解。开篇可从工作流断点、适用条件、待解释的不一致或评价目标进入，用材料提供的事实交代影响。一句同时涉及已知事实与本文判断时，分别给事实定位和推断措辞。沿旧稿修订时先辨认其中的有效证据及必须保留的术语。
 
-## 示例 / Illustrative Example 1｜以材料范围界定问题
+**主题聚类与比较。** 以实际研究问题、可用信息或方法路线分组。先说明各组如何处理共同任务，再用同一维度比较，例如输入假设、标注依赖、适用范围、评价对象或资源条件。将代表性文献接到各自的具体论断，并写清组内变体或例外。两个看似相同的指标也要核实样本、分母、协议和方向。无法对齐实验时，可比较论文明确报告的条件和能力。避免跨来源挪用数值、改写时丢失限定词，或在段尾堆放无对应论断的引用。论文版本、作者、年份、发表场所和证据位置都需保留。
 
-示例合同要求字符串 `manuscript` 且允许内联稿件。假定随案笔记只有明示的流程边界。锚点用于演示接口。
+**由已引限制推出空白。** 在稿中落实「这类工作能做什么 → 适用在哪些条件 → 哪个条件或评价对象仍缺证据 → 本文如何处置」。把作者原文的限制、根据材料读出的边界以及写作者提出的研究问题分别定位与措辞。做一次反事实核对。假设已有方法完整解决了本稿定义的问题，回到已引材料定位哪一个前提、目标或结果证据与该假设不相容。如果只读到部分公开章节，措辞限定为“所给材料未报告”，并说明要验证的后续材料。优先采用能证明的场景空白、评价空白或尚未解消的条件差异。声明整领域的缺失、首创或普适性需要案例材料确实覆盖该断言。
+
+**贡献逐项绑定。** 每项用具体动词说明交付对象、目标条件和可以验证的范围，并连接本文方法、实验、图表或可编辑产物。将每项贡献映射到前述空白，并区分已实现的机制、已完成的实验与待验证的计划。型号、样本数、指标、提升幅度、显著性、适用集合按原来源逐一核对。仅有设计底稿时可写流程或可交付的设计。仅有单一工况的观测时，把贡献限定于该工况。对数值作换算时保留分母、原精度和上下文。证据不足的贡献或比较写入 `uncertainty`，记录删除、弱化或待办位置到 `change_records`。
+
+引文用任务指定的命令或样式。LaTeX 用输入存在的键，保持命令、环境、花括号和跨文件路径完整。数字式逐一给标签与作品的显式映射，并检查正文编号、范围与清单一致。作者年份式复核姓、多人格式、年和同年后缀，核实预印本与发表版使用了对应的日期和来源。Markdown 按任务选择 Pandoc 键、明确编号或作者年份。双语稿共享引文和证据表，逐句检查条件、比较方向、语气、专名和单位。案例只需其中一个片段时以给定范围完成编辑，并注明全文衔接需要的材料。
+
+记录对照时，用 `sources` 把正文句段或贡献项连接到材料里的可定位文本。每个需要审计的贡献或转述记录 `kind`、`claim`、`anchor` 和逐字 `quote`，他人工作与空白尽量补 `cite_key`。中文原文保持标点。跨行原文保留实际换行。把正文转述写在稿中，把材料原句写入摘录字段。页、行、文件路径和 JSON Pointer 的可接受形式见使用说明。逐字命中以后，继续核实命中句是否确实支持稿件的范围、因果强度与比较关系。 [使用说明](README.md) · [写作与复核量规](references/rubric.md)
+
+### 3. 保存已写出的稿件
+
+按案例实际体例在 `/app/work` 保存可编辑章节和 `delivery.json`。下面第一组命令适用于分文件 Markdown 章节。假设结果已用 `sections` 声明两个路径，并含原合同字段及实际查到的证据。文件名和目标字段以当案合同为准。第二组适用于内联交付，两组按实际产物择一使用。
+
+```bash
+python3 "$W08_SKILL/scripts/verify_intro_pro.py" deliver \
+  --payload "$W08_WORK/delivery.json" \
+  --artifact "$W08_WORK/introduction.md=sections/introduction.md" \
+  --artifact "$W08_WORK/related_work.md=sections/related_work.md"
+```
+
+```bash
+python3 "$W08_SKILL/scripts/verify_intro_pro.py" deliver --payload "$W08_WORK/delivery.json"
+```
+
+同一案例增量交付时，payload 顶层字段更新已有对应字段，其他字段继续保留。在写入前，交付助手检查结构与引用的文件是否实际存在；字段或文件有硬伤时先修成可验的真实稿。若契约限制了可用状态或要求当前还不可提供的产物，先在工作区保存真实正文和缺项，等具备合法的实际交付再发布。完成度由写作者判断并写入主结果。
+
+### 4. 审计、修稿和终审
+
+```bash
+python3 "$W08_SKILL/scripts/audit_intro_related.py"
+python3 -m json.tool "$W08_WORK/intro_audit.json" | sed -n '1,120p'
+python3 "$W08_SKILL/scripts/extract_lit_pro.py" clock --started-at "$W08_STARTED_AT"
+```
+
+若任务使用自定义产物路径，通过 `--manuscript` 传递实际文稿路径。若交付独立文献库，可加 `--bib` 校对导出库。先读 `counts` 与 `warnings`，再沿 `location` 对照原件。检查背景、比较、空白和贡献四部分的实际承接关系，处理 `UNKNOWN_CITATION`、`MISSING_CORE_CITATION`、作者年份差异和数字标签歧义。回到源行处理 `QUOTE_MISMATCH`。最近匹配仅供搜寻，替换摘录前确认说法是否仍得到支持。标题或摘要缺少的事实留在待确认项中。修改稿件、引文清单或证据表后，再以 `deliver` 保存当前版本并重跑审计。
+
+```bash
+python3 "$W08_SKILL/scripts/verify_intro_pro.py" finalize
+python3 "$W08_SKILL/scripts/verify_intro_pro.py" verify > "$W08_WORK/verify_report.json"
+sed -n '1,140p' "$W08_WORK/verify_report.json"
+```
+
+`finalize` 在显式调用时保存结果及匹配本轮正文和证据的 `self_check`，遵循合同允许的字段。若尚未运行审计或审计对应旧文稿，摘要记录实际状态。`verify` 只读取产物并把 JSON 报告输出到标准输出。报告的 `status="success"` 表示结构通过。正则识别的套话、覆盖、缺引与证据提示进入 `warnings[]`，退出码为 0。修复 `errors[]` 的实际结构、重复键、常量类型、缺失产物、替换字符或未闭合排版。最后确认稿件可继续编辑，主结果按完成度写 `success` 或 `partial` 等合同允许的真实状态，并保留未确定内容的影响和来源。用本地示例可复现从探针到终审的完整 CLI 路径。 [本地示例](examples/minimal_example.md) · [复核对照](references/self_eval_benchmark.md)
+
+## Example A · Illustrative Example / 示例
+
+馆内标签的案例要求两份 Markdown 章节和引文台账。流程与观测条件均有落点，两个比较来源各给出能够核对的限制。此处保留两个空白来源和两条贡献映射，完整可运行版本还包含背景、转述及完整的审计计数。
 
 ```json
 {
-  "case_id": "illustrative-scope",
+  "case_id": "illustrative-label-lines",
   "status": "success",
-  "manuscript": "既有流程在记录对齐后进入校验。本节讨论对齐未完成时如何开展校验，重点界定哪些输入已满足校验条件。",
-  "sources": [
-    {"claim": "流程的先决条件", "path": "/input/notes.md", "locator": "§ 流程 / 校验入口"}
+  "example_tag": "Illustrative Example",
+  "style_code": 1,
+  "sections": [
+    {"name": "引言", "path": "sections/introduction.md"},
+    {"name": "相关工作", "path": "sections/related_work.md"}
   ],
-  "uncertainty": [],
-  "change_records": [
-    {"location": "引言末句", "reason": "把泛化的流程改进目标收窄为输入是否满足条件"}
-  ]
+  "citations": [
+    {"cite_key": "qiu2020", "authors": ["Qiu, Lina", "Rao, Devi"], "year": "2020", "venue": "Illustrative Museum Imaging Notes"},
+    {"cite_key": "marin2022", "authors": ["Marin, Eva"], "year": "2022", "venue": "Illustrative Label Digitization Workshop"}
+  ],
+  "gap_sources": [
+    {"kind": "gap", "cite_key": "qiu2020", "anchor": "route_notes.md:L6", "quote": "作者未在有色标签边框上验证行投影。"},
+    {"kind": "gap", "cite_key": "marin2022", "anchor": "route_notes.md:L11", "quote": "作者只检查掩膜范围，未评估文本行边界。"}
+  ],
+  "sources": [
+    {"kind": "contribution", "claim": "固定色域掩膜接续行投影", "anchor": "paper_notes.txt:L3", "quote": "先生成固定色域掩膜，再计算行投影。"},
+    {"kind": "contribution", "claim": "固定灯位样张的逐图边界误差", "anchor": "paper_notes.txt:L4", "quote": "在 24 张固定灯位的样张上记录每图行边界绝对像素误差。"}
+  ],
+  "uncertainty": ["变化灯位及路线间误差差值未评估。"],
+  "change_records": [{"location": "引言 / 研究空白", "reason": "用有色边框条件和行边界指标界定研究问题。"}],
+  "self_check": {"verification": "success", "audit_status": "passed", "warning_count": 0, "files_checked": 2,
+    "sections_covered": ["background", "related_work", "gap", "contributions"]}
 }
 ```
 
-## 示例 / Illustrative Example 2｜结论证据不足时保存可用稿
+## Example B · Illustrative Example / 示例
 
-示例合同 `{"required":["draft"],"properties":{"draft":{"type":"string"}}}`。任务原要求同时写设计和实验结论，材料只给设计笔记。
+任务要求撰写城市街牌图像索引的英文 LaTeX 章节，并对比两个工作的方法。所给附件只确认一篇作品的题录。先交付可编辑的背景和已经核实的相关工作范围，记录对比与贡献还需补入哪些证据。
 
 ```json
 {
-  "case_id": "illustrative-pending",
+  "case_id": "illustrative-street-sign-catalog",
   "status": "partial",
-  "draft": "本文在校验前记录尚待对齐的条目，以便标记校验条件尚未满足的输入。此设计在多批记录同时迟到时的效果待验证。",
+  "manuscript_latex": "\\section{Introduction}\nThe proposed catalog is intended to link each sign image to its street segment.\n\n\\section{Related Work}\nThe supplied bibliography lists a catalog of sign photographs \\cite{mendez2021}. Its method and evaluation are pending review of the full text.",
   "sources": [
-    {"claim": "拟议的输入标记步骤", "path": "/input/design.md", "locator": "§ 输入检查"}
+    {"kind": "background", "claim": "Catalog links images to street segments", "anchor": "scope.txt:L2",
+     "quote": "Each sign image will be linked to its street segment."},
+    {"kind": "bibliography", "cite_key": "mendez2021", "claim": "Bibliographic title",
+     "anchor": "references.bib:L3", "quote": "A catalog of sign photographs"}
   ],
-  "uncertainty": [
-    {"item": "多批迟到条件下的效果", "impact": "当前只交付设计陈述", "confirm_with": "同工况的实验与基线记录"}
-  ],
-  "change_records": [
-    {"location": "贡献段", "reason": "按已有设计和待验效果拆分陈述"}
-  ]
+  "uncertainty": ["Only the title record for mendez2021 was supplied. The method, evaluation and proposed comparison require the paper or its method and result excerpts."],
+  "change_records": [{"location": "Related Work", "reason": "Retained the bibliographic fact and deferred a methods comparison."}],
+  "self_check": {"verification": "success", "audit_status": "review"}
 }
 ```

@@ -1,70 +1,41 @@
 # 示例 / Illustrative Example
 
-本示例使用本地流程占位说明覆盖完整接口。任务只要求将现有流程边界写清，没有参考文献或实验数字。将 `SKILL_DIR` 替换为本 Skill 的绝对路径。
+本例的馆内标签资料、题录和稿件均为演示样本。从 Skill 根目录运行下列 Bash 命令。命令将副本和所有运行产物保存在新建的临时目录。
 
-## 输入与抽取
-
-```sh
+```bash
 export PYTHONDONTWRITEBYTECODE=1
-CASE_ROOT=$(mktemp -d /tmp/w08-example.XXXXXX)
-mkdir "$CASE_ROOT/input" "$CASE_ROOT/output"
-cat > "$CASE_ROOT/input/case.json" <<'JSON'
-{
-  "case_id": "illustrative-workflow",
-  "materials": [{"path": "/input/notes.md"}],
-  "output_contract": {
-    "type": "object",
-    "required": ["manuscript_path"],
-    "properties": {"manuscript_path": {"type": "string", "format": "path"}}
-  }
+W08_SKILL="$PWD"
+W08_EXAMPLE=$(mktemp -d /tmp/w08-example.XXXXXX)
+mkdir -p "$W08_EXAMPLE/work"
+cp -R "$W08_SKILL/examples/input" "$W08_EXAMPLE/input"
+cp -R "$W08_SKILL/examples/output/sections" "$W08_EXAMPLE/work/sections"
+cp "$W08_SKILL/examples/output/result.json" "$W08_EXAMPLE/work/delivery.json"
+
+w08_extract() {
+  python3 "$W08_SKILL/scripts/extract_lit_pro.py" "$@" \
+    --input-dir "$W08_EXAMPLE/input" --work-dir "$W08_EXAMPLE/work" --output-dir "$W08_EXAMPLE/output"
 }
-JSON
-cat > "$CASE_ROOT/input/task.md" <<'TEXT'
-用中文写一段可编辑的 Markdown 引言，交代校验开始前的条件，并明确拟研究问题。保留来源与修订记录。
-TEXT
-cat > "$CASE_ROOT/input/notes.md" <<'TEXT'
-# 流程
-现有流程从记录对齐开始。对齐完成后，再启动校验。
-本稿打算讨论对齐未完成时哪些记录已经具备校验条件。
-TEXT
-python3 "$SKILL_DIR/scripts/extract_lit_pro.py" --case-json "$CASE_ROOT/input/case.json" \
-  --task-md "$CASE_ROOT/input/task.md" --input-dir "$CASE_ROOT/input" --work-dir "$CASE_ROOT/work"
+w08_audit() {
+  python3 "$W08_SKILL/scripts/audit_intro_related.py" "$@" \
+    --input-dir "$W08_EXAMPLE/input" --work-dir "$W08_EXAMPLE/work" --output-dir "$W08_EXAMPLE/output"
+}
+w08_verify() {
+  python3 "$W08_SKILL/scripts/verify_intro_pro.py" "$@" \
+    --input-dir "$W08_EXAMPLE/input" --work-dir "$W08_EXAMPLE/work" --output-dir "$W08_EXAMPLE/output"
+}
+
+w08_extract probe
+w08_extract read --section Literature --grep 'core|limitation' --range 1:8
+w08_extract read --source paper_notes.txt --range 2:4
+w08_verify deliver --payload "$W08_EXAMPLE/work/delivery.json" \
+  --artifact sections/introduction.md=sections/introduction.md \
+  --artifact sections/related_work.md=sections/related_work.md
+w08_audit
+w08_verify finalize
+w08_verify verify > "$W08_EXAMPLE/work/verify_report.json"
+sed -n '1,35p' "$W08_EXAMPLE/work/verify_report.json"
 ```
 
-此时 `work/lit_digest.md` 可用于快速浏览。打开 `input/notes.md` 核对流程表述和第二行的定位，再写入稿件和结果。下方内容为写作者保存的示意输出。
+两个文献卡各有书目与方法说明。审计匹配 4 处正文引文、2 篇核心作品和 7 条逐字摘录。终审通过时，`status` 是 `success`，`files_checked` 是 2。案例的领域字段 `custom_extra` 在交付前后均保留。示意文件存放在 [输入](input/task.md) 与 [输出](output/result.json)。
 
-## 可编辑文稿与示意结果
-
-```sh
-cat > "$CASE_ROOT/output/intro_related.md" <<'TEXT'
-## 引言
-
-现有流程在记录对齐后启动校验。在对齐尚未完成时，能否根据当前记录判断哪些输入已具备校验条件？本文讨论如何界定这部分输入。
-TEXT
-cat > "$CASE_ROOT/output/result.json" <<'JSON'
-{
-  "case_id": "illustrative-workflow",
-  "status": "success",
-  "manuscript_path": "intro_related.md",
-  "sources": [
-    {"claim": "现有流程的校验入口", "path": "/input/notes.md", "locator": "§ 流程，行 2"},
-    {"claim": "拟研究问题", "path": "/input/notes.md", "locator": "§ 流程，行 3"}
-  ],
-  "uncertainty": [
-    {"item": "可校验输入的判定依据", "impact": "当前稿件只陈述拟研究问题", "confirm_with": "设计稿中规定的输入条件"}
-  ],
-  "change_records": [
-    {"location": "引言末两句", "reason": "区分现有流程与拟研究问题"}
-  ]
-}
-JSON
-python3 "$SKILL_DIR/scripts/verify_intro_pro.py" --case-json "$CASE_ROOT/input/case.json" \
-  --work-dir "$CASE_ROOT/work" --output-dir "$CASE_ROOT/output" --manuscript intro_related.md
-```
-
-结果 `work/verify_report.json` 中可见 `"status": "success"`、`"passed": true`、`"files_checked": 1` 与空的 `errors`。关键词覆盖提示可能包含相关工作、对比矩阵或贡献。示例任务只写引言一段，因此这些提示只供复核。
-
-## 两种错误的表现
-
-- 将 `manuscript_path` 改为不存在的 `missing.md`，复跑且省略 `--manuscript`。报告含 `ARTIFACT_UNAVAILABLE` 并退出 1。将路径恢复为实际文件。
-- 在稿末添加一个占位 Pandoc 引用键，复跑时 `warnings[]` 给出 `UNKNOWN_CITATION_KEY`，结构完整时仍退出 0。检查键对应的真实资料，或在无法证实时移除占位。
+若想验证审稿提示，可在临时稿件中去掉对某篇核心作品的全部正文引用，或修改一个 `quote` 字符，重跑审计，查看 `MISSING_CORE_CITATION` 或 `QUOTE_MISMATCH`。改稿后重跑审计才能得到与当前段落和台账匹配的摘要。使用结束后清除命令创建的临时目录。

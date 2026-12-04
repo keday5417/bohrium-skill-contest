@@ -1,0 +1,22 @@
+{
+  "case_id": "illustrative-label-lines",
+  "materials": [
+    {"path": "/input/references.bib", "role": "bibliography"},
+    {"path": "/input/route_notes.md", "role": "literature"},
+    {"path": "/input/paper_notes.txt", "role": "own_results"}
+  ],
+  "core_citations": ["qiu2020", "marin2022"],
+  "output_contract": {
+    "schema": {
+      "type": "object",
+      "required": ["sections", "citations", "gap_sources", "example_tag", "style_code"],
+      "properties": {
+        "sections": {"type": "array"},
+        "citations": {"type": "array"},
+        "gap_sources": {"type": "array"},
+        "example_tag": {"const": "Illustrative Example"},
+        "style_code": {"const": 1}
+      }
+    }
+  }
+}

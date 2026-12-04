@@ -1,320 +1,524 @@
 #!/usr/bin/env python3
-"""Check the Harbor result and save a QA report in the working directory."""
+"""Read-only final verification and explicit, checked result publication."""
 
 import argparse
-import hashlib
-import json
+from contextlib import contextmanager
+import fcntl
+import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
-from parse_nanopub_pro import ABS, BAD_TEXT, RDF_TYPE, strict_json, validate_rdf, work_directory, write_work_text, validation_message
-NUM = r"[+-]?(?:\d*\.\d+|\d+)(?:[eE][+-]?\d+)?"
-TOKEN = re.compile(
-    r'\s+|#[^\n]*|<[^<>\s"{}|^`\\]+>|"(?:[^"\\\x00-\x1f]|\\(?:[tbnrf"\\]|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*"'
-    r'|\^\^|@[A-Za-z]+(?:-[A-Za-z0-9]+)*|' + NUM +
-    r'|(?:[A-Za-z_][\w-]*)?:[\w~%/-]*(?:\:[\w~%/-]+)*|[A-Za-z]+|[{};,.]'
+from audit_and_export_nanopub import (
+    array, audit_records, check_rdf_file, issue, mapping, records, require, subject_hash,
 )
-def rdf_fallback(raw, document, kind):
-    """Parse the documented offline RDF subset into named triples."""
-    graphs, prefixes = {}, {}
-    def iri(term):
-        require(isinstance(term, str), "Expected an RDF IRI string")
-        prefix, sep, suffix = term.partition(":")
-        if term.startswith("<") and term.endswith(">"):
-            term = term[1:-1]
-        elif sep and prefix in prefixes:
-            term = prefixes[prefix] + suffix
-        elif kind == "trig":
-            raise ValueError("Undeclared TriG prefix")
-        require(ABS.fullmatch(term), "Expected an absolute IRI")
-        return term
-    if kind == "trig":
-        tokens = TOKEN.findall(raw)
-        require("".join(tokens) == raw, "Unsupported or malformed TriG")
-        stream = (word for word in tokens if not (word.isspace() or word.startswith("#")))
-        token = next(stream, None)
-        def take(want=None):
-            nonlocal token
-            require(token is not None and (want is None or token == want), "Incomplete or malformed TriG statement")
-            current, token = token, next(stream, None)
-            return current
-        while token is not None:
-            if token.lower() in ("@prefix", "prefix"):
-                directive, name, value = take(), take(), take()
-                require(re.fullmatch(r"(?:[A-Za-z_][\w-]*)?:", name) and value.startswith("<"), "Invalid TriG prefix declaration")
-                prefixes[name[:-1]] = iri(value)
-                if directive.startswith("@"):
-                    take(".")
-                continue
-            if token.lower() == "graph":
-                take()
-            graph = graphs.setdefault(iri(take()), set())
-            take("{")
-            while token != "}":
-                subject, predicate = iri(take()), None
-                while True:
-                    if predicate is None:
-                        name = take()
-                        predicate = RDF_TYPE if name == "a" else iri(name)
-                    value = take()
-                    literal = value.startswith('"') or re.fullmatch(r"true|false|" + NUM, value)
-                    if value.startswith('"') and token == "^^":
-                        take()
-                        iri(take())
-                    elif value.startswith('"') and token and token.startswith("@") and token != "@prefix":
-                        take()
-                    graph.add((subject, predicate, None if literal else iri(value)))
-                    if token not in (",", ";"):
-                        break
-                    if take() == ";":
-                        while token == ";":
-                            take()
-                        if token in (".", "}"):
-                            break
-                        predicate = None
-                if token != "}":
-                    take(".")
-            take("}")
-            if token == ".":
-                take()
-    else:
-        if isinstance(document, dict):
-            context, document = document.get("@context", {}), document.get("@graph") if document.keys() <= {"@context", "@graph"} else None
-            require(isinstance(context, dict) and all(not k.startswith("@") and ABS.fullmatch(text(v)) for k, v in context.items()),
-                    "Fallback JSON-LD context supports only inline IRI prefix mappings")
-            prefixes.update(context)
-        require(isinstance(document, list), "Expected a JSON-LD array of named graphs")
-        for block in document:
-            require(obj(block).keys() == {"@id", "@graph"} and isinstance(block["@graph"], list), "Expected JSON-LD named graph objects")
-            triples = graphs.setdefault(iri(block["@id"]), set())
-            for node in block["@graph"]:
-                require("@id" in obj(node), "Expected JSON-LD node with @id")
-                subject = iri(node["@id"])
-                for key in node.keys() - {"@id"}:
-                    predicate = RDF_TYPE if key == "@type" else iri(key)
-                    for val in node[key] if isinstance(node[key], list) else [node[key]]:
-                        reference = key == "@type" or obj(val).keys() == {"@id"}
-                        require(reference or type(val) in (str, int, float, bool) or "@value" in obj(val) and
-                                type(val["@value"]) in (str, int, float, bool) and val.keys() <= {"@value", "@type", "@language"} and
-                                all(isinstance(v, str) for k, v in val.items() if k != "@value"), "Unsupported JSON-LD value in fallback")
-                        triples.add((subject, predicate, iri(val if key == "@type" else val["@id"]) if reference else None))
-    require(all(graphs.values()), "Empty named RDF graph")
-    return graphs
+from parse_nanopub_pro import (
+    BAD_TEXT, INPUT_DIR, OUTPUT_DIR, WORK_DIR, digest, in_tree, json_text, load_outline,
+    protect_tree, strict_json,
+)
 
-TYPES = dict(zip("null boolean integer number string array object".split(), (type(None), bool, int, (int, float), str, list, dict)))
-WRAPPERS = set("schema json_schema result_schema fields direct_fields required_fields required_keys output_fields".split())
-RULES = set("required properties items type const enum allOf additionalProperties patternProperties minItems maxItems minLength maxLength minimum maximum".split())
-ANNOTATIONS = set("$schema $id $comment title description default examples".split())
-CONTAINERS = {"assertions", "nanopublications", "claims", "records"}
-ARTIFACTS = set("artifact artifacts artifact_paths output_files output_artifacts deliverables files".split())
-NAMED_OUTPUT = re.compile(r"(output|artifact|result|rdf|trig|jsonld|assertions?|claims?|nanopublications?|records?|report|preview)_(file|path)s?")
-TEXT_FILES = set(".json .jsonld .jsonl .trig .ttl .md .txt .tsv .csv .xml .html .svg .nt .nq .yaml .yml".split())
-RELATIONS = set(("increases decreases causes correlates_with outperforms underperforms supports contradicts measured_as "
-                 "requires applicable_under differs_from compares_with uses contains observed_in associated_with predicts "
-                 "enables limits leads_to estimates custom_relation").split())
-def obj(value):
-    return value if isinstance(value, dict) else {}
-def seq(value):
-    return value if isinstance(value, list) else []
-def text(value):
-    return value if isinstance(value, str) else ""
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
-def equal(a, b):
-    if type(a) is bool or type(b) is bool:
-        return type(a) is type(b) and a == b
-    if isinstance(a, dict):
-        return isinstance(b, dict) and a.keys() == b.keys() and all(equal(a[k], b[k]) for k in a)
-    if isinstance(a, list):
-        return isinstance(b, list) and len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
-    return a == b
-def envelope(key, value):
-    return (key in ARTIFACTS or key in {"format", "file", "filename", "notes", "output_path", "result_path"}) and not (
-        text(value) in TYPES or obj(value).keys() & RULES)
-def contract(value, spec, warnings, label="$", fields=False):
-    if fields and isinstance(spec, list):
-        for entry in spec:
-            key = text(entry) or next((obj(entry)[k] for k in ("name", "field", "key") if text(obj(entry).get(k))), "")
-            if key:
-                child = obj(entry).get("schema", {k: v for k, v in obj(entry).items() if k not in {"name", "field", "key", "required"}})
-                contract(value, {"properties": {key: child}, "required": [key] if obj(entry).get("required", True) else []}, warnings, label)
-            else:
-                warnings.append(f"{label}: unrecognized field descriptor")
+RUNTIME_FIELDS = {"status", "sources", "uncertainty", "change_records"}
+TYPES = {"object": (dict,), "array": (list,), "string": (str,), "boolean": (bool,),
+         "integer": (int,), "number": (int, float), "null": (type(None),)}
+RULES = {"type", "const", "enum", "required", "properties", "items", "allOf", "additionalProperties",
+         "patternProperties", "pattern", "minItems", "maxItems", "minLength", "maxLength", "minimum", "maximum"}
+ANNOTATIONS = {"$id", "$schema", "$comment", "description", "title", "examples", "default"}
+WRAPPERS = ("schema", "json_schema", "result_schema", "fields", "direct_fields",
+            "required_fields", "required_keys", "required_top_level_fields", "output_fields")
+ARTIFACT_KEYS = {"artifact", "artifacts", "artifact_paths", "output_artifacts", "output_files", "deliverables", "files"}
+PATH_KEY = re.compile(r"(?:output|artifact|result|rdf|trig|jsonld|export|assertions?|claims?|records?|"
+                      r"nanopublications?|report|preview|contract)_(?:path|file)s?")
+PATH_FIELDS = {"path", "file", "filename", "file_path", "relative_path"}
+ARTIFACT_METADATA = {"name", "kind", "role", "label", "title", "format", "description", "notes", "sha256", "media_type"}
+EVIDENCE_KEYS = {"sources", "evidence", "provenance", "pubinfo", "uncertainty", "change_records", "self_check"}
+FENCE = re.compile(r"^[ \t]*(?:>[ \t]*)*(?:(?:[-+*]|\d+[.)])[ \t]+)?(\x60{3,}|~{3,})(.*)$")
+TEXT_TYPES = {".md", ".markdown", ".txt", ".json", ".jsonld", ".trig", ".ttl", ".nq", ".nt",
+              ".yaml", ".yml", ".csv", ".tsv", ".xml", ".html", ".bib", ".svg", ".tex"}
+JSON_TYPES = {".json", ".jsonld"}
+
+
+def equal(left, right):
+    if type(left) is bool or type(right) is bool:
+        return type(left) is type(right) and left == right
+    if isinstance(left, dict):
+        return isinstance(right, dict) and left.keys() == right.keys() and all(equal(left[k], right[k]) for k in left)
+    if isinstance(left, list):
+        return isinstance(right, list) and len(left) == len(right) and all(equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+def type_matches(value, name):
+    return type(value) in TYPES.get(name, ()) or name == "integer" and type(value) is float and value.is_integer()
+
+
+def claims_artifact(key):
+    return key in ARTIFACT_KEYS or bool(PATH_KEY.fullmatch(key))
+
+
+def looks_like_rule(value):
+    return isinstance(value, str) and value in TYPES or isinstance(value, dict) and bool(value.keys() & RULES)
+
+
+def envelope_key(key, value):
+    if looks_like_rule(value) or type(value) is bool:
+        return False
+    return (key in {"format", "file", "filename", "notes"} or
+            claims_artifact(key) and isinstance(value, (str, list, dict)))
+
+
+def direct_rules(fields, required=None):
+    rules, compulsory = {}, []
+    for key, spec in fields.items():
+        if mapping(spec).get("required") is not False:
+            compulsory.append(key)
+        if isinstance(spec, dict) and type(spec.get("required")) is bool:
+            spec = {k: v for k, v in spec.items() if k != "required"}
+        if isinstance(spec, dict) and "schema" in spec:
+            spec = spec["schema"]
+        rules[key] = spec
+    return {"properties": rules, "required": compulsory if required is None else required}
+
+
+def contract_schemas(spec):
+    if isinstance(spec, list):
+        fields = {}
+        for row in spec:
+            if isinstance(row, str):
+                fields[row] = {}
+            elif isinstance(row, dict):
+                name = next((row[k] for k in ("name", "field", "key") if isinstance(row.get(k), str)), None)
+                if name is not None:
+                    fields[name] = {k: v for k, v in row.items() if k not in {"name", "field", "key"}}
+        yield direct_rules(fields)
         return
-    if type(spec) is bool:
-        return require(spec, f"{label}: disallowed by schema")
-    if isinstance(spec, str):
-        spec = {"type": spec} if spec in TYPES else {}
     if not isinstance(spec, dict):
-        return warnings.append(f"{label}: unrecognized contract shape")
-    if fields:
-        for key in WRAPPERS & spec.keys():
-            contract(value, spec[key], warnings, label, fields=True)
-        spec = {k: v for k, v in spec.items() if k not in WRAPPERS and not envelope(k, v)}
-        if not (spec.keys() & (RULES - {"required", "additionalProperties"}) or "$schema" in spec):
-            direct = {k: v for k, v in spec.items() if not k.startswith("$") and k not in RULES | ANNOTATIONS}
-            spec = {k: v for k, v in spec.items() if k not in direct}
-            if direct:
-                spec.update(properties=direct, required=spec.get("required", list(direct)))
-    extra = spec.keys() - RULES - ANNOTATIONS
-    if extra:
-        warnings.append(f"{label}: unchecked contract keywords {', '.join(sorted(extra))}")
-    for child in seq(spec.get("allOf")):
-        contract(value, child, warnings, label)
-    if "type" in spec:
-        types = spec["type"] if isinstance(spec["type"], list) else [spec["type"]]
-        valid = {k for k, t in TYPES.items() if type(value) in (t if isinstance(t, tuple) else (t,))}
-        require(any(text(t) in valid or t == "integer" and type(value) is float and value.is_integer() for t in types), f"{label}: type")
-    require("const" not in spec or equal(value, spec["const"]), f"{label}: const")
-    require("enum" not in spec or any(equal(value, option) for option in seq(spec["enum"])), f"{label}: enum")
-    limits = {"minItems": (list, len), "maxItems": (list, len), "minLength": (str, len), "maxLength": (str, len),
-              "minimum": ((int, float), lambda x: x), "maximum": ((int, float), lambda x: x)}
-    for key in limits.keys() & spec.keys():
-        kind, measure = limits[key]
-        if isinstance(value, kind) and type(value) is not bool:
-            actual, limit = measure(value), spec[key]
-            require(type(limit) in (int, float) and (actual >= limit if key.startswith("min") else actual <= limit), f"{label}: {key}")
-    if "items" in spec:
-        for i, item in enumerate(seq(value)):
-            contract(item, spec["items"], warnings, f"{label}[{i}]")
-    if isinstance(value, dict):
-        require(all(isinstance(k, str) and k in value for k in seq(spec.get("required"))), f"{label}: required")
-        for key, item in value.items():
-            properties = obj(spec.get("properties"))
-            rules = [properties[key]] if key in properties else []
-            rules.extend(rule for pattern, rule in obj(spec.get("patternProperties")).items() if re.search(pattern, key))
-            for rule in rules or [spec.get("additionalProperties", True)]:
-                contract(item, rule, warnings, f"{label}.{key}", fields=isinstance(rule, dict) and not (rule.keys() & (RULES | ANNOTATIONS)))
-def artifact_refs(node, declared=False):
-    if isinstance(node, dict):
-        for key, child in node.items():
-            if key in {"sources", "evidence", "uncertainty", "change_records", "description", "name", "label", "format", "title", "role", "notes"}:
-                continue
-            named = key in ARTIFACTS or NAMED_OUTPUT.fullmatch(key) or declared and key in {"path", "file", "filename", "relative_path", "file_path"}
-            if named or isinstance(child, (dict, list)) or declared and Path(text(child)).suffix:
-                yield from artifact_refs(child, bool(named or declared))
-    elif isinstance(node, list):
-        for child in node:
-            yield from artifact_refs(child, declared)
-    elif declared and text(node).strip():
-        yield node
-def artifacts(result, spec, root, errors):
-    for ref in dict.fromkeys((*artifact_refs(result), *artifact_refs({k: v for k, v in obj(spec).items() if envelope(k, v)}, True))):
-        path = root / ref
+        yield spec
+        return
+    wrapped = [rule for wrapper in WRAPPERS if wrapper in spec for rule in contract_schemas(spec[wrapper])]
+    yield from wrapped
+    body = {k: v for k, v in spec.items() if k not in WRAPPERS and not envelope_key(k, v)}
+    if not body:
+        return
+    if body.keys() & (RULES - {"required", "additionalProperties"}) or "$schema" in body:
+        rule = body
+    else:
+        fields = {k: v for k, v in body.items() if k not in RULES | ANNOTATIONS}
+        extra = {k: v for k, v in body.items() if k in RULES}
+        rule = {**direct_rules(fields, extra.get("required")), **extra}
+    if wrapped and "additionalProperties" in rule:
+        properties = {name: schema for child in wrapped for name, schema in mapping(mapping(child).get("properties")).items()}
+        rule = {**rule, "properties": {**properties, **mapping(rule.get("properties"))}}
+    yield rule
+
+
+def schema_errors(value, rule, report, path="$"):
+    def fail(code, detail):
+        issue(report, "errors", code, path, detail)
+
+    if isinstance(rule, str):
+        if rule in TYPES:
+            rule = {"type": rule}
+        else:
+            return
+    if type(rule) is bool:
+        if not rule:
+            fail("contract_disallowed", "Disallowed by the declared schema")
+        return
+    if not isinstance(rule, dict):
+        issue(report, "warnings", "contract_rule_unchecked", path, "This contract descriptor is not machine-checkable")
+        return
+    unknown = rule.keys() - RULES - ANNOTATIONS
+    if unknown:
+        issue(report, "warnings", "contract_keyword_unchecked", path, "Review " + ", ".join(sorted(unknown)))
+    if "type" in rule:
+        names = rule["type"] if isinstance(rule["type"], list) else [rule["type"]]
+        names = [name for name in names if isinstance(name, str) and name in TYPES]
+        if names and not any(type_matches(value, name) for name in names):
+            fail("contract_type", "Expected " + " or ".join(names))
+    if "const" in rule and not equal(value, rule["const"]):
+        fail("contract_const", "Does not equal the declared constant with its JSON type")
+    if isinstance(rule.get("enum"), list) and not any(equal(value, entry) for entry in rule["enum"]):
+        fail("contract_enum", "Value outside the declared enumeration")
+    for child in array(rule.get("allOf")):
+        schema_errors(value, child, report, path)
+    measures = {"minItems": list, "maxItems": list, "minLength": str, "maxLength": str,
+                "minimum": (int, float), "maximum": (int, float)}
+    for key, kind in measures.items():
+        limit = rule.get(key)
+        if isinstance(value, kind) and type(value) is not bool and type(limit) in (int, float):
+            actual = len(value) if kind in (list, str) else value
+            if not (actual >= limit if key.startswith("min") else actual <= limit):
+                fail("contract_bounds", f"Violates {key} {limit}")
+    if isinstance(value, str) and isinstance(rule.get("pattern"), str):
         try:
-            require(path.is_file(), "file does not exist")
-            suffix = path.suffix.lower()
-            if suffix in TEXT_FILES:
-                data = path.read_text(encoding="utf-8-sig")
-                node = strict_json(data) if suffix in {".json", ".jsonld"} else data
-                require(not BAD_TEXT.search(json.dumps(node, ensure_ascii=False)), "replacement, private-use or CID character")
-                if suffix == ".json":
-                    yield node
-        except (ValueError, OSError) as error:
-            errors.append(f"Declared artifact {path.name}: {validation_message(error)}")
-def read_optional(path, warnings):
-    try:
-        return obj(strict_json(path.read_bytes()))
-    except (OSError, ValueError):
-        warnings.append(f"Optional {path.name} is unavailable")
-        return {}
-def claim_rows(node, keys):
-    for key, value in obj(node).items():
-        if key in keys and isinstance(value, list):
-            yield from value
-        elif isinstance(value, dict):
-            yield from claim_rows(value, keys)
-def qa(result, documents, args, raw, case_raw, warnings):
-    keys = CONTAINERS | ({args.assertions_key} if args.assertions_key else set())
-    rows = [row for doc in (result, *documents) for row in (doc if isinstance(doc, list) else claim_rows(doc, keys))]
-    sources = result["sources"]
+            if not re.search(rule["pattern"], value):
+                fail("contract_pattern", "Does not match the declared pattern")
+        except re.error:
+            issue(report, "warnings", "contract_pattern_unchecked", path, "Inspect the case's regex manually")
+    if isinstance(value, list) and "items" in rule:
+        for i, entry in enumerate(value):
+            schema_errors(entry, rule["items"], report, f"{path}[{i}]")
+    if isinstance(value, dict):
+        for name in array(rule.get("required")):
+            if isinstance(name, str) and name not in value:
+                issue(report, "errors", "contract_required", f"{path}.{name}", "Missing required field")
+        properties = mapping(rule.get("properties"))
+        for name, entry in value.items():
+            children = [properties[name]] if name in properties else []
+            for pattern, child in mapping(rule.get("patternProperties")).items():
+                try:
+                    if re.search(pattern, name):
+                        children.append(child)
+                except re.error:
+                    issue(report, "warnings", "contract_pattern_unchecked", path, f"Inspect patternProperties rule {pattern!r}")
+            for child in children or [rule.get("additionalProperties", True)]:
+                schema_errors(entry, child, report, f"{path}.{name}")
+
+
+def text_issues(value, report, path):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if "\ufffd" in key:
+                issue(report, "errors", "replacement_character", path, "Object key contains U+FFFD")
+            text_issues(child, report, f"{path}.{key}")
+        return
+    if isinstance(value, list):
+        for number, child in enumerate(value):
+            text_issues(child, report, f"{path}[{number}]")
+        return
+    if not isinstance(value, str):
+        return
+    if "\ufffd" in value:
+        issue(report, "errors", "replacement_character", path, "Text contains U+FFFD")
+    elif BAD_TEXT.search(value):
+        issue(report, "warnings", "text_encoding_review", path, "Inspect a private-use or CID glyph against the source")
+    enclosing = ""
+    for line in value.splitlines():
+        match = FENCE.match(line)
+        if not match:
+            continue
+        marker, tail = match.groups()
+        if enclosing:
+            if marker[0] == enclosing[0] and len(marker) >= len(enclosing) and not tail.strip():
+                enclosing = ""
+        elif marker[0] != "\x60" or "\x60" not in tail:
+            enclosing = marker
+    if enclosing:
+        issue(report, "errors", "unclosed_fence", path, "Markdown code fence is unclosed")
+
+
+def check_contract(result, case):
+    report = {"errors": [], "warnings": []}
+    if not isinstance(case, dict) or not isinstance(result, dict):
+        issue(report, "errors", "json_root", "$", "Case and result must each be JSON objects")
+        return report
+    if "case_id" not in result or "case_id" not in case or not equal(result["case_id"], case["case_id"]):
+        issue(report, "errors", "case_id", "$.case_id", "Preserve the case's original case_id")
+    for name in sorted(RUNTIME_FIELDS - result.keys()):
+        issue(report, "errors", "runtime_key_missing", f"$.{name}", "Missing Harbor runtime field")
+    if "status" in result and (not isinstance(result["status"], str) or not result["status"].strip()):
+        issue(report, "errors", "status_type", "$.status", "Runtime status must be a nonempty string")
+    if "output_contract" not in case:
+        issue(report, "errors", "output_contract_missing", "$", "Case is missing output_contract")
+    else:
+        for schema in contract_schemas(case["output_contract"]):
+            schema_errors(result, schema, report)
+    text_issues(result, report, "$")
+    return report
+
+
+def paths_in(value):
+    if isinstance(value, str) and value.strip():
+        yield value
+    elif isinstance(value, list):
+        for child in value:
+            yield from paths_in(child)
+    elif isinstance(value, dict):
+        names = PATH_FIELDS & value.keys()
+        for key, child in value.items():
+            if key in names or not names and key not in ARTIFACT_METADATA:
+                yield from paths_in(child)
+
+
+def artifact_refs(document):
+    if isinstance(document, dict):
+        for key, child in document.items():
+            if key in EVIDENCE_KEYS:
+                continue
+            if claims_artifact(key):
+                yield from paths_in(child)
+            elif isinstance(child, (list, dict)):
+                yield from artifact_refs(child)
+    elif isinstance(document, list):
+        for child in document:
+            yield from artifact_refs(child)
+
+
+def declared_artifacts(result, case, registry=None):
+    refs = list(artifact_refs(result))
+    if registry and not claims_artifact(registry):
+        refs.extend(paths_in(result.get(registry)))
+    for key, value in mapping(case.get("output_contract")).items():
+        if envelope_key(key, value) and (claims_artifact(key) or key in {"file", "filename"}):
+            refs.extend(paths_in(value))
+    return list(dict.fromkeys(refs))
+
+
+def output_path(root, name, relative_only=False):
+    reference = Path(name)
+    require(name.strip() and not any(ord(ch) < 32 for ch in name) and ".." not in reference.parts,
+            "Artifact path must name a file within the output directory")
+    require(not (relative_only and reference.is_absolute()), "Artifact destination must be relative")
+    destination = root / reference
+    if reference.is_absolute() and not in_tree(destination, root) and in_tree(destination.resolve(), root):
+        # Normalize the local /tmp alias without losing the path's directory entry.
+        destination = destination.resolve()
+    require(destination != root and in_tree(destination.resolve(), root) and in_tree(destination, root),
+            "Declared artifact lies outside the output directory")
+    return destination
+
+
+def artifact_files(result, case, root, report, pending=None, registry=None):
+    pending = pending or {}
+    verified, documents = [], []
+    for name in declared_artifacts(result, case, registry):
+        try:
+            target = output_path(root, name)
+            if target == root / "result.json" and target in pending:
+                verified.append(target.name)
+                continue
+            file = pending.get(target, target)
+            require(file.is_file(), "Declared artifact is missing or is not a regular file")
+            if target.suffix.lower() in TEXT_TYPES:
+                data = file.read_bytes()
+                if target.suffix.lower() in JSON_TYPES:
+                    decoded = strict_json(data)
+                    documents.append(decoded)
+                else:
+                    decoded = data.decode("utf-8-sig")
+                text_issues(decoded, report, name)
+            verified.append(target.relative_to(root).as_posix())
+        except (ValueError, OSError, RuntimeError) as error:
+            issue(report, "errors", "artifact_invalid", name, str(error))
+    return list(dict.fromkeys(verified)), documents
+
+
+def quality(report, result, case_data, args, documents=(), raw=None):
+    work = args.work_dir
+    outline_path = args.source_outline or work / "source_outline.json"
+    audit_path = args.audit_report or work / "nanopub_audit.json"
+    checked_outline, outline_hash = None, None
+    if outline_path.is_file() or args.source_outline:
+        try:
+            data = outline_path.read_bytes()
+            checked_outline = load_outline(outline_path, data=data)
+            if mapping(checked_outline.get("input_hashes")).get("case") != digest(case_data):
+                raise ValueError("The source outline belongs to a different case snapshot")
+            outline_hash = digest(data)
+        except (OSError, ValueError) as error:
+            checked_outline = None
+            issue(report, "warnings", "source_outline_review", "$", str(error))
+    reviewed = result
     if args.review_json:
-        review = read_optional(args.review_json, warnings)
-        if review.get("result_sha256") == hashlib.sha256(raw).hexdigest() and isinstance(review.get("assertions"), list):
-            rows, sources = review["assertions"], review.get("sources", sources)
-        elif review:
-            warnings.append("Optional assertion review is stale or incomplete")
-    if not rows:
-        warnings.append("No assertion records found. Review the contract's main result or standalone artifact.")
-        return 0
-    index = read_optional(args.source_outline or args.work_dir / "source_outline.json", warnings)
-    if index and obj(index.get("input_hashes")).get("case") != hashlib.sha256(case_raw).hexdigest():
-        warnings.append("Source index is stale")
-        index = {}
-    indexed = {s["source_id"]: s for s in map(obj, seq(index.get("sources"))) if text(s.get("source_id"))}
-    for source in map(obj, seq(sources)):
-        base = indexed.get(text(source.get("source_id")), {})
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", text(source.get("sha256"))) or base and any(not equal(source.get(k), base.get(k)) for k in ("sha256", "bytes")):
-            warnings.append("Source fingerprint missing or differs from the index")
-    seen = {"id": set(), "statement": set()}
-    for i, row in enumerate(map(obj, rows), 1):
-        checks = {"claim fields": all(text(row.get(k)).strip() for k in ("id", "statement", "subject", "object")),
-                  "relation vocabulary": text(row.get("relation")) in RELATIONS,
-                  "confidence_basis": text(row.get("confidence_basis")).strip(), "evidence": seq(row.get("evidence")),
-                  "custom relationship roles": row.get("relation") != "custom_relation" or all(text(obj(row.get("custom_relation")).get(k)).strip() for k in ("name", "subject", "object", "basis"))}
-        for field, signatures in seen.items():
-            signature = " ".join(text(row.get(field)).casefold().split())
-            checks[f"duplicate {field}"] = not signature or signature not in signatures
-            signatures.add(signature)
-        warnings.extend(f"Assertion {i}: review {key}" for key, valid in checks.items() if not valid)
-        for j, e in enumerate(map(obj, seq(row.get("evidence"))), 1):
-            base = indexed.get(text(e.get("source_id")), {})
-            anchors = {a["locator"]: a for a in map(obj, seq(base.get("anchors"))) if isinstance(a.get("locator"), str)}
-            anchor = anchors.get(text(e.get("locator")), {})
-            source, quote, offset, page = text(anchor.get("text")), text(e.get("evidence_quote")), e.get("char_start"), e.get("page")
-            first = source.find(quote) if quote.strip() else -1
-            located = first >= 0 and (source.find(quote, first + 1) < 0 if offset is None else type(offset) is int and offset >= 0 and source.startswith(quote, offset))
-            pages = [obj(p).get("page") for p in seq(base.get("pages"))]
-            citation = anchors.get(text(e.get("citation_locator")), anchor)
-            checks = {"source/locator": anchor, "quote or ambiguous offset": located,
-                      "page": (page is None or type(page) is int and page > 0 and (not pages or page in pages)) and (not anchor or equal(page, anchor.get("page"))),
-                      "inference_basis": e.get("evidence_type") != "indirect_inference" or text(e.get("inference_basis")).strip(),
-                      "attribution/citation": e.get("attribution") == "author_claim" or e.get("attribution") == "cited_prior_work" and
-                      text(e.get("citation")).strip() and e["citation"] in text(citation.get("text")),
-                      "visual_review": anchor.get("kind", e.get("kind")) not in ("table", "ocr") or text(e.get("visual_review")).strip()}
-            warnings.extend(f"Assertion {i}, evidence {j}: review {key}" for key, valid in checks.items() if not valid)
-    return len(rows)
+        try:
+            review = strict_json(args.review_json.read_bytes())
+            require(raw is not None and mapping(review).get("result_sha256") == digest(raw)
+                    and isinstance(review.get("assertions"), list), "Optional assertion review is stale or incomplete")
+            reviewed = {**result, "assertions": review["assertions"], "sources": review.get("sources", result.get("sources"))}
+        except (OSError, ValueError) as error:
+            issue(report, "warnings", "assertion_review_unavailable", "$", str(error))
+    key = args.assertions_key
+    if not records(reviewed, key) and documents:
+        rows = [row for doc in documents for row in records(doc, key)]
+        if rows:
+            reviewed, key = {**reviewed, "assertions": rows}, "assertions"
+    audit = None
+    if audit_path.is_file() or args.audit_report:
+        try:
+            candidate = mapping(strict_json(audit_path.read_bytes()))
+            if (candidate.get("subject_sha256") == subject_hash(reviewed, key) and
+                    candidate.get("case_sha256") == digest(case_data) and candidate.get("outline_sha256") == outline_hash):
+                audit = candidate
+            else:
+                raise ValueError("The audit report does not match this result and case")
+        except (OSError, ValueError) as error:
+            issue(report, "warnings", "audit_report_stale", "$", str(error))
+    if audit is None:
+        audit = audit_records(reviewed, checked_outline, key)
+    for level in ("warnings", "errors"):
+        for finding in array(audit.get(level)):
+            if isinstance(finding, dict) and not (level == "errors" and finding in report["errors"]):
+                report["warnings"].append(finding)
+    for path in args.rdf:
+        try:
+            report["rdf"].append({"file": path.name, **check_rdf_file(path)})
+        except (OSError, ValueError) as error:
+            issue(report, "warnings", "rdf_review", path.name, str(error))
+    report["assertions"] = audit.get("assertions", 0)
+    return {"contract": "passed" if not report["errors"] else "failed",
+            "assertions": report["assertions"], "quotes_checked": audit.get("quotes_checked", 0),
+            "quote_matches": audit.get("quote_matches", 0), "audit_errors": len(array(audit.get("errors"))),
+            "audit_warnings": len(array(audit.get("warnings"))), "verified_artifacts": report["verified_artifacts"]}
+
+
+def verify(args, case, case_data):
+    path = args.result or (args.output_dir or OUTPUT_DIR) / "result.json"
+    raw = path.read_bytes()
+    result = strict_json(raw)
+    report = check_contract(result, case)
+    report.update(assertions=0, rdf=[], verified_artifacts=[], result_status=mapping(result).get("status"))
+    if not report["errors"]:
+        root = (args.output_dir or path.parent).resolve()
+        report["verified_artifacts"], documents = artifact_files(result, case, root, report, registry=args.artifacts_key)
+        report["self_check"] = quality(report, result, case_data, args, documents, raw)
+    return report
+
+
+def plan_artifacts(args, root, target, case, draft):
+    todo = {}
+    for argument in args.artifact:
+        source, delimiter, label = argument.partition("=")
+        require(delimiter and source and label, "Use --artifact SOURCE=RELATIVE_PATH")
+        source = Path(source).resolve()
+        require(source.is_file(), "Artifact source must be a readable file")
+        path = output_path(root, label, relative_only=True)
+        require(path not in todo and path != target, "Duplicate or reserved artifact destination")
+        require(path not in {args.case_json.resolve(), draft.resolve()}, "Artifact destination would replace an input")
+        todo[path] = source
+    for path in todo:
+        require(not any(parent in todo for parent in path.parents), "Artifact destinations must be separate files")
+        require(not any(parent.is_symlink() for parent in (path, *path.parents) if in_tree(parent, root)),
+                "Artifact publication cannot replace or traverse an output symlink")
+    names = [path.relative_to(root).as_posix() for path in todo]
+    return todo, names
+
+
+def try_optional(result, key, value, case, relevant):
+    proposal = {**result, key: value}
+    trial = check_contract(proposal, case)
+    if any(relevant(error.get("location")) for error in trial["errors"]):
+        return result
+    return proposal
+
+
+@contextmanager
+def locked_output(root):
+    root.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def publish(root, stage, staged):
+    applied, created = [], []
+    try:
+        for number, (path, source) in enumerate(staged.items()):
+            replace = stage / f"previous-{number}"
+            if path.exists():
+                require(path.is_file(), "A publication destination is not a regular file")
+                os.link(path, replace)
+            else:
+                replace = None
+                new_dirs = [parent for parent in path.parents if in_tree(parent, root) and not parent.exists()]
+                for parent in reversed(new_dirs):
+                    parent.mkdir()
+                    created.append(parent)
+            source.replace(path)
+            applied.append((path, replace))
+    except (OSError, ValueError):
+        for path, backup in reversed(applied):
+            if backup is None:
+                path.unlink()
+            else:
+                backup.replace(path)
+        for directory in reversed(created):
+            directory.rmdir()
+        raise
+
+
+def deliver(args, case, case_data):
+    root = protect_tree(args.output_dir or OUTPUT_DIR, [INPUT_DIR])
+    target = root / "result.json"
+    original = args.draft or args.result or target
+    require(args.command == "finalize" or args.draft is not None or args.result is not None, "deliver requires --draft")
+    require(not target.is_symlink() and target != args.case_json.resolve(), "Output result overlaps an input or symlink")
+    with locked_output(root):
+        raw = original.read_bytes()
+        draft = strict_json(raw)
+        require(isinstance(draft, dict), "The draft must be a JSON object")
+        todo, names = plan_artifacts(args, root, target, case, original)
+        if names:
+            registered = {output_path(root, name) for name in declared_artifacts(draft, case, args.artifacts_key)}
+            new = [name for name in names if root / name not in registered]
+            registry = args.artifacts_key
+            if new:
+                require(registry, "New artifacts need a registry field or an explicit reference in the draft")
+                entries = draft.get(registry, [])
+                require(isinstance(entries, list), "The artifact registry must be an array")
+                draft = try_optional(draft, registry, [*entries, *new], case, lambda path: path.startswith("$." + registry))
+                require(all(name in declared_artifacts(draft, case, registry) for name in new),
+                        "The declared contract does not permit the artifact registry. Refer to artifacts in a permitted field")
+        with tempfile.TemporaryDirectory(prefix=".nanopub-", dir=root) as temp:
+            stage = Path(temp)
+            staged = {}
+            for number, (destination, source) in enumerate(todo.items()):
+                scratch = stage / f"artifact-{number}"
+                shutil.copyfile(source, scratch)
+                staged[destination] = scratch
+            staged[target] = stage / "result.json"
+            report = {"errors": [], "warnings": [], "rdf": [], "result_status": draft.get("status")}
+            report["verified_artifacts"], documents = artifact_files(draft, case, root, report, staged, args.artifacts_key)
+            summary = quality(report, draft, case_data, args, documents, raw)
+            existing = draft.get("self_check")
+            if existing is None or isinstance(existing, dict):
+                draft = try_optional(draft, "self_check", {**mapping(existing), **summary}, case,
+                                     lambda path: bool(path and path.startswith("$.self_check")))
+            checked = check_contract(draft, case)
+            for level in ("errors", "warnings"):
+                report[level].extend(checked[level])
+            summary["contract"] = "failed" if report["errors"] else "passed"
+            report.update(self_check=summary, self_check_in_result=draft.get("self_check") ==
+                          {**mapping(existing), **summary}, published=False)
+            if not report["errors"]:
+                staged[target].write_text(json_text(draft), encoding="utf-8")
+                publish(root, stage, staged)
+                report["published"] = True
+    return report
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    for flag in ("case-json", "result", "source-outline", "review-json", "rdf"):
-        cli.add_argument("--" + flag, type=Path, required=flag in ("case-json", "result"))
-    cli.add_argument("--work-dir", type=Path, default=Path("/app/work"))
+    cli.add_argument("command", nargs="?", default="verify", choices=("verify", "deliver", "finalize"))
+    for flag in ("case-json", "result", "draft", "output-dir", "source-outline", "audit-report", "review-json"):
+        cli.add_argument("--" + flag, type=Path)
+    cli.add_argument("--work-dir", type=Path, default=WORK_DIR)
+    cli.add_argument("--rdf", type=Path, action="append", default=[])
     cli.add_argument("--assertions-key")
+    cli.add_argument("--artifact", action="append", default=[])
+    cli.add_argument("--artifacts-key", default="artifacts")
     args = cli.parse_args()
-    errors, warnings = [], []
-    report = {"errors": errors, "warnings": warnings, "assertions": 0, "rdf": None}
+    if args.command == "verify" and (args.draft or args.artifact):
+        cli.error("Use deliver or finalize to publish a draft or artifact")
+    args.case_json = args.case_json or INPUT_DIR / "case.json"
     try:
-        raw, case_raw = args.result.read_bytes(), args.case_json.read_bytes()
-        result, case = map(strict_json, (raw, case_raw))
-        require("case_id" in obj(case) and "case_id" in obj(result) and equal(result["case_id"], case["case_id"]), "Missing or mismatched case_id")
-        missing = {"status", "sources", "uncertainty", "change_records"} - result.keys()
-        require(not missing, f"Missing public runtime fields: {', '.join(sorted(missing))}")
-        require(not BAD_TEXT.search(json.dumps(result, ensure_ascii=False)), "Result contains a replacement, private-use or CID character")
-        require("output_contract" in case, "Case lacks output_contract")
-        contract(result, case["output_contract"], warnings, fields=True)
-    except (ValueError, OSError, TypeError) as error:
-        errors.append(validation_message(error))
-    else:
-        docs = artifacts(result, case["output_contract"], args.result.parent, errors)
-        report["assertions"] = qa(result, docs, args, raw, case_raw, warnings)
-    try:
-        report["rdf"] = validate_rdf(args.rdf) if args.rdf else None
-    except Exception as error:
-        errors.append(f"RDF: {validation_message(error)}")
-    report["ok"] = not errors
-    try:
-        work = work_directory(args.work_dir)
-        dest = work / "verify_report.json"
-        require(dest not in {p.resolve() for p in (args.result, args.case_json, args.rdf, args.source_outline, args.review_json) if p},
-                "Report destination overlaps an input file")
-        work.mkdir(parents=True, exist_ok=True)
-        write_work_text(dest, json.dumps(report, indent=2) + "\n")
+        case_data = args.case_json.read_bytes()
+        case = strict_json(case_data)
+        require(isinstance(case, dict), "The case must be a JSON object")
+        report = verify(args, case, case_data) if args.command == "verify" else deliver(args, case, case_data)
     except (OSError, ValueError, RuntimeError) as error:
-        warnings.append(f"Could not save work report: {validation_message(error)}")
-    print(json.dumps(report))
-    return 0 if report["ok"] else 1
+        report = {"errors": [], "warnings": []}
+        issue(report, "errors", "execution_failed", "$", str(error))
+    report["status"] = "error" if report["errors"] else "success"
+    report["ok"] = not report["errors"]
+    print(json_text(report), end="")
+    return 1 if report["errors"] else 0
+
+
 if __name__ == "__main__":
     sys.exit(main())

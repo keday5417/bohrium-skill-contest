@@ -1,0 +1,188 @@
+{
+  "case_id": "illustrative-cooling",
+  "status": "success",
+  "contract_revision": 1,
+  "custom_extra": {
+    "context": "Illustrative Example A"
+  },
+  "sources": [
+    {
+      "source_id": "source-001",
+      "file": "note.md",
+      "bytes": 268,
+      "sha256": "6ceb1e24a6dadc3a1451be6701e443e94f0ef91d409bf6ca14d8d30ca805dd6b"
+    }
+  ],
+  "uncertainty": [],
+  "change_records": [
+    {
+      "anchor": "note.md:L9",
+      "action": "Separated the time-to-target and peak-temperature observations."
+    }
+  ],
+  "nanopublications": [
+    {
+      "id": "urn:example:cooling",
+      "head": {
+        "id": "urn:example:cooling:head",
+        "assertion": "urn:example:cooling:assertion",
+        "provenance": "urn:example:cooling:provenance",
+        "pubinfo": "urn:example:cooling:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:cooling:assertion",
+        "statement": "At 22 °C in still air, the ribbed housing reached 30 °C in 8 min.",
+        "subject": "Time for the ribbed housing to reach 30 °C",
+        "relation": "measured_as",
+        "object": "8 min",
+        "conditions": [
+          "22 °C ambient temperature",
+          "still air"
+        ],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:cooling:provenance",
+        "assertion": "urn:example:cooling:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "At 22 °C in still air",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          },
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "the ribbed housing reached 30 °C in 8 min",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:cooling:pubinfo",
+        "nanopublication": "urn:example:cooling",
+        "paper_id": "demo:cooling-note",
+        "authors": [
+          "Mira Ren"
+        ],
+        "year": 2025,
+        "version": "teaching-v1",
+        "metadata_evidence": {
+          "paper_id": {
+            "source_id": "source-001",
+            "locator": "L3",
+            "quote": "Paper ID: demo:cooling-note"
+          },
+          "authors": {
+            "source_id": "source-001",
+            "locator": "L4",
+            "quote": "Authors: Mira Ren"
+          },
+          "year": {
+            "source_id": "source-001",
+            "locator": "L5",
+            "quote": "Year: 2025"
+          },
+          "version": {
+            "source_id": "source-001",
+            "locator": "L6",
+            "quote": "Version: teaching-v1"
+          }
+        }
+      }
+    },
+    {
+      "id": "urn:example:peak",
+      "head": {
+        "id": "urn:example:peak:head",
+        "assertion": "urn:example:peak:assertion",
+        "provenance": "urn:example:peak:provenance",
+        "pubinfo": "urn:example:peak:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:peak:assertion",
+        "statement": "At 22 °C in still air, the ribbed housing's surface temperature peaked at 42 °C.",
+        "subject": "Peak surface temperature of the ribbed housing",
+        "relation": "measured_as",
+        "object": "42 °C",
+        "conditions": [
+          "22 °C ambient temperature",
+          "still air"
+        ],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:peak:provenance",
+        "assertion": "urn:example:peak:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "At 22 °C in still air",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          },
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "the ribbed housing's surface temperature peaked at 42 °C",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:peak:pubinfo",
+        "nanopublication": "urn:example:peak",
+        "paper_id": "demo:cooling-note",
+        "authors": [
+          "Mira Ren"
+        ],
+        "year": 2025,
+        "version": "teaching-v1",
+        "metadata_evidence": {
+          "paper_id": {
+            "source_id": "source-001",
+            "locator": "L3",
+            "quote": "Paper ID: demo:cooling-note"
+          },
+          "authors": {
+            "source_id": "source-001",
+            "locator": "L4",
+            "quote": "Authors: Mira Ren"
+          },
+          "year": {
+            "source_id": "source-001",
+            "locator": "L5",
+            "quote": "Year: 2025"
+          },
+          "version": {
+            "source_id": "source-001",
+            "locator": "L6",
+            "quote": "Version: teaching-v1"
+          }
+        }
+      }
+    }
+  ],
+  "artifacts": [
+    "nanopubs.json",
+    "nanopubs.txt"
+  ],
+  "self_check": {
+    "contract": "passed",
+    "assertions": 2,
+    "quotes_checked": 12,
+    "quote_matches": 12,
+    "audit_errors": 0,
+    "audit_warnings": 0,
+    "verified_artifacts": [
+      "nanopubs.json",
+      "nanopubs.txt",
+      "result.json"
+    ]
+  }
+}

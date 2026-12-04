@@ -1,0 +1,16 @@
+{
+  "case_id": "illustrative-cooling",
+  "illustrative_example": true,
+  "output_contract": {
+    "format": "json",
+    "result_file": "result.json",
+    "schema": {
+      "type": "object",
+      "required": ["nanopublications", "contract_revision"],
+      "properties": {
+        "nanopublications": {"type": "array", "items": {"type": "object"}},
+        "contract_revision": {"const": 1}
+      }
+    }
+  }
+}

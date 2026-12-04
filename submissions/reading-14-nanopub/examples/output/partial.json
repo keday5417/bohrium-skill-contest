@@ -1,0 +1,92 @@
+{
+  "case_id": "illustrative-fixture",
+  "status": "partial",
+  "custom_extra": {
+    "context": "Illustrative Example B"
+  },
+  "sources": [
+    {
+      "source_id": "source-001",
+      "file": "note.md",
+      "bytes": 130,
+      "sha256": "8ee691885ce844f0a9fb548d2e2af3fe97fde342d65af4ad8697814874092199"
+    }
+  ],
+  "uncertainty": [
+    {
+      "kind": "not_reported",
+      "fields": [
+        "authors",
+        "year",
+        "version"
+      ],
+      "effect": "Publication attribution remains unresolved."
+    }
+  ],
+  "change_records": [
+    {
+      "anchor": "note.md:L6",
+      "action": "Kept the load and deflection linked to the reported observation."
+    }
+  ],
+  "attribution_gap": "Obtain the title page or a versioned release record for demo:fixture-note.",
+  "findings": [
+    {
+      "id": "urn:example:clamp",
+      "head": {
+        "id": "urn:example:clamp:head",
+        "assertion": "urn:example:clamp:assertion",
+        "provenance": "urn:example:clamp:provenance",
+        "pubinfo": "urn:example:clamp:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:clamp:assertion",
+        "statement": "The clamp deflected 2 mm at a load of 10 N.",
+        "subject": "Clamp deflection",
+        "relation": "measured_as",
+        "object": "2 mm",
+        "conditions": [
+          "10 N load"
+        ],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:clamp:provenance",
+        "assertion": "urn:example:clamp:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L6",
+            "quote": "The clamp deflected 2 mm at a load of 10 N",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:clamp:pubinfo",
+        "nanopublication": "urn:example:clamp",
+        "paper_id": "demo:fixture-note",
+        "authors": "not_reported",
+        "year": "not_reported",
+        "version": "not_reported",
+        "metadata_evidence": {
+          "paper_id": {
+            "source_id": "source-001",
+            "locator": "L3",
+            "quote": "Paper ID: demo:fixture-note"
+          }
+        }
+      }
+    }
+  ],
+  "self_check": {
+    "contract": "passed",
+    "assertions": 1,
+    "quotes_checked": 2,
+    "quote_matches": 2,
+    "audit_errors": 0,
+    "audit_warnings": 0,
+    "verified_artifacts": []
+  }
+}

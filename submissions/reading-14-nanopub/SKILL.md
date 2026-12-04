@@ -1,138 +1,319 @@
 ---
 name: nanopublication-extractor
-description: "把科研材料拆成可独立证伪的断言，绑定原文证据、实验范围和出版版本，并核验契约 JSON 与 Nanopublication RDF。"
+description: 从科研原件拆分可单独检验的断言，逐字定位证据，核对论文版本，再按案例契约交付结构化结果或 Nanopublication 四图。
 ---
 
-# 原子断言与证据核验 v3.0
+# 原子断言与逐字证据
 
-读取 `/input/task.md`、`/input/case.json` 和实际材料清单。以原文为准，记录标签分歧。在 `/app/output/result.json` 先保存诚实部分结果，保留原 `case_id`、契约字段和缺口。在 64 次模型请求和 900 秒内按核心问题分批补齐。
+Harbor 将 Skill 安装到 `/skills/weekly-skill`。读取 `/input/case.json`、`/input/task.md` 和实际材料。索引、审计和草稿放在 `/app/work`，最终 `result.json` 和要求的产物放在 `/app/output`。本地可覆盖路径。
 
-```sh
-S=/skills/weekly-skill/scripts
-python3 "$S/parse_nanopub_pro.py" --case-json /input/case.json --task-md /input/task.md \
-  --work-dir /app/work --input "$MATERIAL"
+`output_contract` 决定原字段名、必填项、形态和文件名。保留原 `case_id` 及 `status`、`sources`、`uncertainty`、`change_records`。四图字段在契约允许时使用。案例要求 RDF 时按指定格式交付。
+
+总预算 **64 次模型请求 / 900 秒 / 每次最多 16,384 tokens（约 16k，含推理）**。按实际耗时进入下一闸门。首次探针前已消耗的秒数可通过 `--elapsed` 传入，`clock` 从工作索引的起点累计。
+
+| 闸门 | 到点应有的结果 |
+| --- | --- |
+| ≤150s | 已读契约和任务，明确材料清单、待回答问题及已知缺口。契约允许时交付可解析的诚实 `partial`。 |
+| ≤660s | 完成核心结论的拆分、最小证据与来源版本绑定。材料缺失时保留已完成范围和接管点。 |
+| ≤780s | 跑审计，修正关键引文、定位和图链接。生成任务指定的机读产物。 |
+| ≤840s | `finalize` 后运行只读 `verify`，回读实际结果及声明文件。 |
+| 840–900s | 只处理影响交付的缺项或失败，保留已核对的可用版本。 |
+
+## 1. 探针和早期交付
+
+在同一个 Bash 会话执行。需要指定材料时，在完整 `probe` 的 `--input` 后依序列出真实文件。
+
+```bash
+export PYTHONDONTWRITEBYTECODE=1
+S=${NANOPUB_SCRIPTS:-/skills/weekly-skill/scripts}
+CASE=${NANOPUB_CASE:-/input/case.json}
+TASK=${NANOPUB_TASK:-$(dirname "$CASE")/task.md}
+W=${NANOPUB_WORK:-/app/work}
+O=${NANOPUB_OUTPUT:-/app/output}
+D="$W/draft.json"
+BASE=(--case-json "$CASE" --work-dir "$W" --output-dir "$O")
+ROWS=()
+if [[ -n ${NANOPUB_ASSERTIONS_KEY:-} ]]; then ROWS=(--assertions-key "$NANOPUB_ASSERTIONS_KEY"); fi
+python3 "$S/parse_nanopub_pro.py" probe "${BASE[@]}" --task-md "$TASK" --inventory-only
+cat "$TASK"
 ```
 
-在 `--input` 后列出实际材料。用 `clean_paper.md` 找候选，用 `source_outline.json` 查锚点与异常。详见 [README](README.md)。
+根据契约把已完成的观察或材料缺口写到 `$D`，用案例允许的部分状态和真实来源。若首批输出暂缺契约硬性要求的字段或产物，先把草稿保存在工作目录。补齐后再交付。
 
-## 1. 把候选结论改写成一次可反驳的判断
+```bash
+test -s "$D" && python3 "$S/verify_nanopub_pro.py" deliver "${BASE[@]}" "${ROWS[@]}" --draft "$D"
+```
 
-- 先写问题对应的观察对象、测量对象和判断条件，再找结论段落、结果和方法出处。
-  按问题列出待核查的结论槽位。各段落的背景、方法与结果各自承担不同职责，先把结论映射到实际观测。
-- 标记每个能单独成立或失败的谓词。对每个谓词问哪条观察能在其余部分都成立时单独推翻这一项。能给出不同反例就拆开。
-  只有把条件、比较项和测量定义放在一起才能提出反例时，将它们保留在同一断言中。
-- 处理“并、同时、分别、相较于、导致、从而、仅在、无显著差异”时先列主语与谓词。
-  分别核对隐含主语、比较方向、否定范围和限制从句作用对象。共用样本和条件复制到每条需要它的记录。
-- “处理后峰位移动、强度下降”分别问峰位和强度。“比对照高 2 μm”是同一比较，保留对照与差值。
-  “仅在低温且稳态下有效”的两个条件同时限定有效范围。
-- “算法 A 比 B 快、精度与 B 相近”分别记录耗时和准确度，并检查相近是否有预定义阈值。
-  若只报告两者数值，可以各自引用现有观测或用有依据的差值，按题设所需选择。
-- “A 先发生，B 随后变化，因此推测 A 触发 B”至多给出有定位的时间先后和有归属的机制推测。
-  判断能否单独从结果与方法验证。缺少独立支持时，将机制写入待核查事项。
-- 保留条件本身的逻辑。析取条件按原文的“或”保存。联合配方、双变量同时干预以及交互效应按组合对象编码。
-  只有原文分别给出独立试验时，才分别归因。
-- 原句中有两个时间点时，按问题选择时间点观测或明示变化。纵向变化保留匹配身份和时间跨度。
-  两个横截面组的差异保留组间关系。核对“相同队列”是否也意味着“同一受试单位”。
-- 对可证伪性做逆向测试。把结果、主体、基准或范围改动一项，确认可以指出检查位置及哪一种观察会使断言失效。
-  “性能优良”“明显改善”等词需要可比较的指标、方向或原文标明的评价者。
-- 断言本身写成能独立阅读的一句话。标题、图表、符号释义和数据链接可以补足证据，但主语中的“该方法”“两组”“其优势”先回指到源内实体，再用明确名称生成记录。
+## 2. 标引原文，按问题阅读
 
-- 同一模型输出的多个统计量可以独立变化。将准确度、方差和分组差异按问题分别成条，
-  若原文只给一个联合检验，保持它检验的联合对象，并查是否另有单项结果。
-- 全称、存在和频率主张的反例不同。保留“全部”“至少一个”“大多数”对应的集合及分母，
-  将单一实例的观察限定在该实例。若给出“至少”阈值，保留比较符号。
-- 对定义、方法前提和科学观察使用不同的验证位置。查方法定义时看实验规程，
-  查结果时看观测数据。理论命题记录所依赖的设定及可提供反例的边界。
+```bash
+python3 "$S/parse_nanopub_pro.py" probe "${BASE[@]}" --task-md "$TASK"
+python3 "$S/parse_nanopub_pro.py" read --work-dir "$W" --output-dir "$O" --candidates --range 1:30
+python3 "$S/parse_nanopub_pro.py" clock --work-dir "$W" --output-dir "$O"
+```
 
-## 2. 固定实体、范围、测量口径与强度
+`--section` 与 `--grep` 匹配不区分大小写的子串，`--page` 用 PDF 物理页。`--range 1:30` 包含过滤后的首尾序号。`source_outline.json` 保留逐字锚点、候选句和来源指纹，`clean_paper.md` 便于扫读。
 
-- 从同一版本的原文建立实体表，列方法及变体、对照、样本、数据集、测量指标与别名的来源。
-  区分设定值、实际测量值和衍生指标。相近的简称只在原文明确同指时复用。
-- 在陈述中保留影响真假判断的范围，在 `conditions` 和 `qualifiers` 保存结构化口径。
-  逐项核对样本、筛选条件、处理、持续时间、测量时点、地理范围、模拟或实测、仪器设置、模型版本、训练或测试拆分。
-- 样本量保留计数单位，区分样品、重复、参与者、有效窗口与总记录。比例保留分子和分母。
-  核对百分比、百分点、相对变化和绝对差，必要时保留计算式。未经原文支持的分母标为待核实。
-- 保留数值原单位、比较符号、不等号是否包含端点、正负号、有效位数和统计量类别。
-  若契约要求标准单位，将换算式和源单位并存。保留均值或中位数、区间类型、范围、方向与评估指标。
-- 对“低于检测限”“无显著差异”“样本未观察到”逐字核对否定范围。前者需要阈值和方法。
-  统计结论保留检验和阈值。样本观察保留适用范围。研究设计、统计功效或缺失数据不足时说明仍待判断。
-- “可能”“提示”“估计”“符合”“推测”写入陈述或限定。主结果与探索性子组各保留其地位。
-  观察性相关的方向与干预的效果方向需分别核对。带因果措辞时检查作者归属、研究设计和替代解释。
-- 对表内的负号、对数轴、比例坐标、列换行、上下标、置信区间和单位回到原页确认。
-  表注中的归一化、星号、误差条与组别定义是数值证据的一部分。PDF 显示页码可另记，定位 `page` 用 1 起算的物理页。
-- 优先保留输入材料的原生字段和精度。JSON 保存 Pointer 和解码后的原值，JATS/XML 记录原有 `id` 和路径，Markdown 用源文件行号。
-  若不完整，保留当前可定位内容及所缺的原页或附件。
+先定位结果，再从方法与图表核对对象、单位、分母和脚注。多栏重排、OCR 与表格回原页确认。文本层不可读时记录能直接观察的页和图表，字形或位置无法确认时标明缺口。
 
-- 遇到比例或效应型断言，核对分母是全体入组对象还是实际完成测量的对象。
-  多重比较校正与置信区间的口径同原始统计记录对齐。
-- 处理预测、下限、拟合值和事后解释时，写明相应认识状态。
-  预测须保留目标时点和验证集，拟合只覆盖模型实际接触的数据与范围。
-- 遇到两条结果共享同名变量时，核对变量定义、采样时间和处理方式是否相同。
-  名称相同但测量定义不同的结果可分别引用，变更记录说明拆分依据。
+## 3. 用反例决定一条断言的边界
 
-## 3. 用最小充分片段建立证据链
+- 把句中各个结果换成相反的观察。某项可单独被推翻时，为它单独写主体、关系、对象和范围。共同使用的样本、时间、干预和测量条件复制到每条相关断言。只有同一检验支持的联合效应保持联合对象。
+- 分别定位主体和比较对象。原句的“分别”先展开指标与组的对应关系。负号、大小方向、基准组、分母、单位和测量时点一起核对。两组取值和它们的差值是不同判断，派生值要留下运算和口径。
+- 保留否定、量词和模态。“仅在 A 且 B”保留联合前提。“无显著差异”写明样本、检验和阈值。作者提出的解释保留归属与可能性。相关、先后或并发只能支持原文对应的关系强度。
+- 用 `confidence_basis` 给出证据强度的理由。主体、方向、数值、范围、归属和版本一致时才合并重复断言，保留证据锚和修订理由。
 
-- 先选直接支撑谓词的最短连续原文，再把句中否定、比较、数值、关键条件和归属词补回。
-  删去一段后如果无法判断任一关键项，就保留该段或增加一个独立锚。删去仍独立支持全部判断的赘句。
-- 核对原始材料全文，防止只引用摘要、题注标签或讨论中的复述。结果句需要方法条件时并列记录两处证据。
-  PDF 跨行写成两个小锚。表格按数据行、表头、必要脚注分别提供定位并说明视觉核查。
-- 引文保持源语言，以同一锚点的字符为准。遇到跨行断词、脚注、连字、OCR 错字，回原页确认。
-  保留准确索引或标注待复核，禁止改写引文后假称逐字命中。重复文本时写相对于锚的零起算 `char_start`。
-- 复核证据链时检查三个问题。哪处原文支撑实体，哪处原文支撑关系方向，哪处给出条件和量值？如果只有部分成立，缩小断言、查缺失材料，或记录 `unverified_or_missing`。
-  段首“它们”“该组”的前件单独定位。
-- 原文明确陈述对应结果时用 `direct_evidence`。如果由对照值、公式或多个事实得出结论，
-  用 `indirect_inference` 并写 `inference_basis`，按顺序列输入、步骤、假设和结论能够覆盖的范围。
-- 作者直接陈述“结果提示某解释”时，可直接证明作者提出了该解释。若输出询问机制是否已经成立，继续核对数据，说明证据强度。
-  直接证据与作者推测可以同条出现，前者描述引文与带归属陈述的关系。
-- 用 `author_claim` 标本材料作者的观测、方法或明确解读。用 `cited_prior_work` 标带引文的外部工作。
-  前人转述保留源中实际编号或作者年，可用另一同源锚点记录引文标记。输出中写明目前可返回的是谁的转述。
-- 原始被引论文也在输入中时，单独指纹、独立来源 ID，使用它支持经核实的原研究。
-  如果只有参考文献条目，可用其元数据描述候选出处，并在不确定性中说明未查到的直接证据。
-- 数值只来自图时记录图、面板、系列、坐标和读数精度。文字层可索引标签，精确视觉读数若没有可逐字匹配的锚，
-  按契约保留视觉说明与不确定性，并说明机械门禁覆盖了哪些证据。
-- 无文本层、段落跨栏或表格疑似误对齐时，先确认可读范围。标明物理页、受影响的断言与需要人工接管的区域，保留已验证的其它断言。
-  扫描页索引条目须附实际视觉核查。
+## 4. 绑定最短充分证据及出版信息
 
-- 审查“与假设相符”的引文时，把支持强度写入可检验的命题。
-  复核者应能区分排除了哪个替代解释，或是否只有没有发现反例的描述。
-- 用同一来源的限定段与结果段支持同一命题时，核对两段指向同一次试验或同样本集。
-  若原文无法对应，给出已确认的单段结论，并记录另一段无法绑定的原因。
+- 先给能支持关系、对象和量值的最短原文，引文逐字写入 `quote`。单个片段缺少条件或实体指代时，分别补必要的定义、表头或上文锚。逐个删减证据，删后仍可独立核查的片段可以去掉。多锚分别记录，保留能够复原的顺序。
+- 每段证据记录 `source_id`、`locator` 和实际 `page`（有 PDF 页时）。源内重复的同一引文补 `char_start`。索引按源版本核对大小写、标点、空格和数值。表格与 OCR 补 `visual_review`。失配先查审计给出的 `nearest`，再回原件确认写法和位置。
+- 区分本论文直接测量、作者推论、转引的前人结果和可复算的衍生值。写 `evidence_type` 与 `attribution`。对于推论给出依据，转述保留原引文标识或脚注。来源变动时保留不同版本的指纹和锚点，冲突记录双方、比较口径及仍受影响的问题。
+- 以原件题首页、出版标记或随料记录核对论文标识、作者、年份、版本。每个已填值给 `metadata_evidence`。查过仍未报告的项用 `not_reported`，材料不可访问或版本冲突则另记原因和接管点。任务已覆盖、科学结论已复核且审计无错误时，可按契约给 `success`，并如实保留未报告字段。
 
-## 4. 选择可复核的谓词、标识与出版身份
+`head` 引向三个命名图，`provenance.assertion` 回连断言图，`pubinfo.nanopublication` 回连本条 ID。用 `--assertions-key` 选择案例指定的断言数组。字段与判据见 [审阅量表](references/rubric.md)。
 
-- 先确定两端的类型和角色，再选受控谓词。主语是干预时方向为干预到结局。主语是方法时性能比较的宾语为基线。相关类记录两个观测变量。
-  词表与角色映射见 [核查规则与示例](references/nanopub_rubric_and_20_examples.md)。
-- 原文被动句可改写为主动关系，交换实体后重新核对方向。对称关联可在去重时统一顺序，陈述仍保留源内方向与实际统计定义。比较值和基线成对留存。
-- `correlates_with` 对应报告的相关性，`associated_with` 对应一般关联，`causes` 只用于原文和研究设计支持的因果结论。
-  `supports` 指证据对假说的支持，保留假说强度。
-- `requires` 记录必要条件，`applicable_under` 记录观察或声明的适用范围，`uses` 记录实际用法。
-  确无等价词，用 `custom_relation` 并写名称、两端角色、方向和为什么已有关系无法准确表达。
-- 组装每条记录，写稳定 ID、断言、主语—关系—宾语、范围、证据、置信度及依据。
-  置信度说明能否回原文、条件是否齐全、语义是否直接和是否存在冲突。源中未报告的量化概率留空。
-- 为实际读取的源保留 SHA-256、字节数，书目信息在题首页、出版声明、JATS 元数据或其他可靠原出处核实。
-  记录作者顺序、年份、实际版本、DOI 和每项的核实锚。缺失值显式留空并说明。
-- 核对 DOI 属于当前材料、受测数据集还是被引论文。区分同题名预印本、正式版、修订本、勘误和二次摘录。
-  每个实际字节版本保留独立 `source_id`，其支持的结果不能借用另一版的页码或出版标识。
-- 去重前建立比较键，组合主体、关系、对照对象、条件、时间、版本范围、方向及测量口径。
-  只有语义和限定一致才合并证据，避免把一次实验的重复转述计作独立研究。
-- 遇到同一范围内互斥结果，保留双方独立断言与证据，登记冲突和可能的版本、统计或实验解释。
-  若样本或时间不同，保留为分组结果，并说明复核者应比对哪些条件。
+## 5. 审计、按需导出和终审
 
-- 合并同一实验的表格、正文和摘要证据时保留最短充分集合。
-  若数值因舍入差异仍相容，保留给定精度并指出对照位置。
-- 一版结果被勘误修正时，记录修正来源、日期与修改范围。
-  若要求最新可核实结论，选用有原文支撑的修正版，并保留最初版本的来源链。
+更新 `$D` 后运行审计。按案例实际需要在运行前给 `NANOPUB_JSONLD_PATH` 或 `NANOPUB_TRIG_PATH` 设置输出目录下的相对文件名。默认只审计契约 JSON 草稿。
 
-## 5. 逐条反查，按契约交付
+```bash
+FORMATS=()
+COPIES=()
+RDF=()
+if [[ -n ${NANOPUB_JSONLD_PATH:-} ]]; then
+  FORMATS+=(--format json-ld)
+  COPIES+=(--artifact "$W/nanopubs.json=$NANOPUB_JSONLD_PATH")
+  RDF+=(--rdf "$O/$NANOPUB_JSONLD_PATH")
+fi
+if [[ -n ${NANOPUB_TRIG_PATH:-} ]]; then
+  FORMATS+=(--format trig-text)
+  COPIES+=(--artifact "$W/nanopubs.txt=$NANOPUB_TRIG_PATH")
+  RDF+=(--rdf "$O/$NANOPUB_TRIG_PATH")
+fi
+python3 "$S/audit_and_export_nanopub.py" audit "${BASE[@]}" "${ROWS[@]}" --result "$D" "${FORMATS[@]}"
+```
 
-- 以审阅者视角逐条追溯。用定位找到原句或单元格，用原文反查主体、否定、关系强度、范围、单位和版本，再问能否独立推翻该主张。
-  发现未拆开的谓词时回到步骤 1，修订后重新查全部证据。
-- 按契约映射证据、来源、断言、不确定性和变更记录。RDF 四图与可编辑产物见 [最小示例](examples/minimal_example.md)。
-- 逐条核实并满足契约必填项和 `minItems` 后，**显式设 `status="success"`** 并保存。有缺口时用契约允许的其他状态并注明接管位置。
-- 最后保存 `result.json` 后运行校验。需 RDF 时追加 `--rdf "$RDF_FILE"`。按 `/app/work/verify_report.json` 中的 `errors[]` 修正硬错误，或如实记录缺口。
-- `warnings[]` 是审阅线索。按原文和实际契约核查，避免为消除提示增添契约外字段。门禁通过后结合逐条语义复核保留成功状态。
+先处理 `nanopub_audit.json` 的 `errors[]`。按提示重新定位或缩小主张，逐条判定 `warnings[]` 中的复合谓词候选和证据充分性。审计成功还需人工回原件确认语义。阶段缺口写进 `uncertainty`，在 `status` 保留真实覆盖情况。若修稿或改范围，重跑上段审计再交付。
 
-```sh
-python3 "$S/verify_nanopub_pro.py" --case-json /input/case.json \
-  --source-outline /app/work/source_outline.json --result /app/output/result.json
+```bash
+python3 "$S/verify_nanopub_pro.py" finalize "${BASE[@]}" "${ROWS[@]}" --draft "$D" "${COPIES[@]}" &&
+  python3 "$S/verify_nanopub_pro.py" verify "${BASE[@]}" "${ROWS[@]}" "${RDF[@]}" > "$W/verify_report.json"
+cat "$W/verify_report.json"
+```
+
+`deliver` 和 `finalize` 显式登记并复制声明产物，在契约允许时写入 `self_check`。`verify` 输出 JSON 到 stdout，报告的 `status="success"` 表示门禁通过，`result_status` 是原有的案例状态。引文、粒度和 RDF 图问题在终审进入 `warnings[]`。结构、重复键、必填、类型常量、声明文件、U+FFFD 和围栏问题参照 `errors[]`。本地完整复跑见 [最小示例](examples/minimal_example.md)。
+
+## Example A · Illustrative Example
+
+同一个教学句包含可独立核查的冷却时长和峰值温度，各引文另绑定共同的环境条件。出版字段取自同一教学原件的第 3–6 行，`custom_extra` 展示开放契约的扩展字段。
+
+```json
+{
+  "case_id": "illustrative-cooling",
+  "status": "success",
+  "contract_revision": 1,
+  "custom_extra": {"context": "Illustrative Example A"},
+  "sources": [
+    {
+      "source_id": "source-001",
+      "file": "note.md",
+      "bytes": 268,
+      "sha256": "6ceb1e24a6dadc3a1451be6701e443e94f0ef91d409bf6ca14d8d30ca805dd6b"
+    }
+  ],
+  "uncertainty": [],
+  "change_records": [{"anchor": "note.md:L9", "action": "Separated the time-to-target and peak-temperature observations."}],
+  "nanopublications": [
+    {
+      "id": "urn:example:cooling",
+      "head": {
+        "id": "urn:example:cooling:head",
+        "assertion": "urn:example:cooling:assertion",
+        "provenance": "urn:example:cooling:provenance",
+        "pubinfo": "urn:example:cooling:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:cooling:assertion",
+        "statement": "At 22 °C in still air, the ribbed housing reached 30 °C in 8 min.",
+        "subject": "Time for the ribbed housing to reach 30 °C",
+        "relation": "measured_as",
+        "object": "8 min",
+        "conditions": ["22 °C ambient temperature", "still air"],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:cooling:provenance",
+        "assertion": "urn:example:cooling:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "At 22 °C in still air",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          },
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "the ribbed housing reached 30 °C in 8 min",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:cooling:pubinfo",
+        "nanopublication": "urn:example:cooling",
+        "paper_id": "demo:cooling-note",
+        "authors": ["Mira Ren"],
+        "year": 2025,
+        "version": "teaching-v1",
+        "metadata_evidence": {
+          "paper_id": {"source_id": "source-001", "locator": "L3", "quote": "Paper ID: demo:cooling-note"},
+          "authors": {"source_id": "source-001", "locator": "L4", "quote": "Authors: Mira Ren"},
+          "year": {"source_id": "source-001", "locator": "L5", "quote": "Year: 2025"},
+          "version": {"source_id": "source-001", "locator": "L6", "quote": "Version: teaching-v1"}
+        }
+      }
+    },
+    {
+      "id": "urn:example:peak",
+      "head": {
+        "id": "urn:example:peak:head",
+        "assertion": "urn:example:peak:assertion",
+        "provenance": "urn:example:peak:provenance",
+        "pubinfo": "urn:example:peak:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:peak:assertion",
+        "statement": "At 22 °C in still air, the ribbed housing's surface temperature peaked at 42 °C.",
+        "subject": "Peak surface temperature of the ribbed housing",
+        "relation": "measured_as",
+        "object": "42 °C",
+        "conditions": ["22 °C ambient temperature", "still air"],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:peak:provenance",
+        "assertion": "urn:example:peak:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "At 22 °C in still air",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          },
+          {
+            "source_id": "source-001",
+            "locator": "L9",
+            "quote": "the ribbed housing's surface temperature peaked at 42 °C",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:peak:pubinfo",
+        "nanopublication": "urn:example:peak",
+        "paper_id": "demo:cooling-note",
+        "authors": ["Mira Ren"],
+        "year": 2025,
+        "version": "teaching-v1",
+        "metadata_evidence": {
+          "paper_id": {"source_id": "source-001", "locator": "L3", "quote": "Paper ID: demo:cooling-note"},
+          "authors": {"source_id": "source-001", "locator": "L4", "quote": "Authors: Mira Ren"},
+          "year": {"source_id": "source-001", "locator": "L5", "quote": "Year: 2025"},
+          "version": {"source_id": "source-001", "locator": "L6", "quote": "Version: teaching-v1"}
+        }
+      }
+    }
+  ],
+  "artifacts": ["nanopubs.json", "nanopubs.txt"],
+  "self_check": {
+    "contract": "passed",
+    "assertions": 2,
+    "quotes_checked": 12,
+    "quote_matches": 12,
+    "audit_errors": 0,
+    "audit_warnings": 0,
+    "verified_artifacts": ["nanopubs.json", "nanopubs.txt", "result.json"]
+  }
+}
+```
+
+## Example B · Illustrative Example
+
+单条位移观察有逐字支撑。任务要求核实作者、年份和版本，但当前材料只给了论文标识。`partial` 保留已有观察和具体接管材料。
+
+```json
+{
+  "case_id": "illustrative-fixture",
+  "status": "partial",
+  "custom_extra": {"context": "Illustrative Example B"},
+  "sources": [
+    {
+      "source_id": "source-001",
+      "file": "note.md",
+      "bytes": 130,
+      "sha256": "8ee691885ce844f0a9fb548d2e2af3fe97fde342d65af4ad8697814874092199"
+    }
+  ],
+  "uncertainty": [
+    {"kind": "not_reported", "fields": ["authors", "year", "version"], "effect": "Publication attribution remains unresolved."}
+  ],
+  "change_records": [{"anchor": "note.md:L6", "action": "Kept the load and deflection linked to the reported observation."}],
+  "attribution_gap": "Obtain the title page or a versioned release record for demo:fixture-note.",
+  "findings": [
+    {
+      "id": "urn:example:clamp",
+      "head": {
+        "id": "urn:example:clamp:head",
+        "assertion": "urn:example:clamp:assertion",
+        "provenance": "urn:example:clamp:provenance",
+        "pubinfo": "urn:example:clamp:pubinfo"
+      },
+      "assertion": {
+        "id": "urn:example:clamp:assertion",
+        "statement": "The clamp deflected 2 mm at a load of 10 N.",
+        "subject": "Clamp deflection",
+        "relation": "measured_as",
+        "object": "2 mm",
+        "conditions": ["10 N load"],
+        "confidence_basis": "The supplied note reports the value under the stated conditions."
+      },
+      "provenance": {
+        "id": "urn:example:clamp:provenance",
+        "assertion": "urn:example:clamp:assertion",
+        "evidence": [
+          {
+            "source_id": "source-001",
+            "locator": "L6",
+            "quote": "The clamp deflected 2 mm at a load of 10 N",
+            "evidence_type": "direct_observation",
+            "attribution": "paper_authors"
+          }
+        ]
+      },
+      "pubinfo": {
+        "id": "urn:example:clamp:pubinfo",
+        "nanopublication": "urn:example:clamp",
+        "paper_id": "demo:fixture-note",
+        "authors": "not_reported",
+        "year": "not_reported",
+        "version": "not_reported",
+        "metadata_evidence": {"paper_id": {"source_id": "source-001", "locator": "L3", "quote": "Paper ID: demo:fixture-note"}}
+      }
+    }
+  ],
+  "self_check": {
+    "contract": "passed",
+    "assertions": 1,
+    "quotes_checked": 2,
+    "quote_matches": 2,
+    "audit_errors": 0,
+    "audit_warnings": 0,
+    "verified_artifacts": []
+  }
+}
 ```

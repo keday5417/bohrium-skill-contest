@@ -1,0 +1,10 @@
+{
+  "case_id": "illustrative-fixture",
+  "illustrative_example": true,
+  "output_contract": {
+    "direct_fields": {
+      "findings": "array",
+      "attribution_gap": "string"
+    }
+  }
+}

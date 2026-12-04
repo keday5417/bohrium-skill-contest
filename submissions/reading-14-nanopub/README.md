@@ -1,66 +1,38 @@
-# 原子科研断言与 Nanopublication v3.0
+# Nanopublication 阅读 Skill
 
-此 Skill 面向需要逐条返回原文的科研阅读。它标定来源、定位最小充分引文、保留范围与不确定性，并根据运行时案例契约交付结构化断言。科学判断由执行阅读的 Agent 做出。两个 Python 入口提供可复跑的提取与只读核验。
+从实际科研材料提取可独立检验的主张，保存逐字证据、来源版本和可解析的结果。运行入口为 [SKILL.md](SKILL.md)，可复制的本地完整流程见 [最小示例](examples/minimal_example.md)。
 
-## 调用
+| 脚本 | 输入 | 写入 |
+| --- | --- | --- |
+| `parse_nanopub_pro.py probe` | case、task、实际材料 | 工作目录的 `source_outline.json` 和 `clean_paper.md` |
+| `parse_nanopub_pro.py read/clock` | 工作索引和切片条件 | stdout |
+| `audit_and_export_nanopub.py audit/export/validate` | 结果草稿、索引，可附 RDF | 工作目录的 `nanopub_audit.json` 和成功生成的按需导出 |
+| `verify_nanopub_pro.py deliver/finalize` | 草稿或现有结果、案例及现有产物 | 指定输出目录的 `result.json` 和显式复制的文件 |
+| `verify_nanopub_pro.py verify` | 案例、最终结果和已声明文件 | stdout |
 
-| 环境 | 材料与契约 | 工作产物 | 最终产物 |
-| --- | --- | --- | --- |
-| Harbor | 读取 `/input/task.md`、`/input/case.json`，按真实挂载位置显式列出材料 | `/app/work/clean_paper.md`、`/app/work/source_outline.json`、`/app/work/verify_report.json` | Agent 保存 `/app/output/result.json` 和契约要求的其他交付件 |
-| 独立 CLI | `--input FILE [FILE ...]` 接受 PDF、Markdown、TXT、JSON 或 XML。可传本地 `--case-json`、`--task-md` | 由 `--work-dir` 指定。保留输入/最终输出目录供各自所有者管理 | 用 [最小示例](examples/minimal_example.md) 生成可验证的示意结果 |
+## 环境与输入
 
-Windows 用户可在 WSL 中使用示例 shell。脚本兼容 Python 3.9。Markdown、TXT、JSON、XML 和限定形态的 RDF 仅需标准库。PDF 依序尝试 PyMuPDF（`fitz`）、pdfplumber、Poppler 的 `pdftotext -bbox-layout`。需要 PDF 支持时至少准备其中之一。扫描页进一步用 `pdftoppm` 和 Tesseract，OCR 用 Tesseract 默认语言。RDF 优先使用 rdflib。独立部署可用 `python3 -m pip install PyMuPDF pdfplumber rdflib`，按解释器选择兼容版本。系统工具由系统包管理器提供。Harbor 以容器实有工具为准，当前 Skill 随附文件可自包含读取。
+使用 Python 3.9+。Markdown、TXT、JSON、JATS/XML 与导出校验使用标准库。在 Linux 或 macOS 使用 Bash。PDF 依序尝试 PyMuPDF、pdfplumber 和 Poppler 的 `pdftotext`，前两个是可选 Python 依赖。可在本地解释器中安装 `pymupdf` 或 `pdfplumber`，Poppler 由系统包管理器提供。空文本页有 `pdftoppm` 和 `tesseract` 时尝试 OCR。未安装后端时保留已读材料和失败提示。
 
-```sh
-python3 scripts/parse_nanopub_pro.py --case-json "$CASE" --task-md "$TASK" \
-  --work-dir "$WORK" --input "$DOC"
-python3 scripts/verify_nanopub_pro.py --case-json "$CASE" --source-outline "$WORK/source_outline.json" \
-  --result "$RESULT" --work-dir "$WORK"
-python3 scripts/parse_nanopub_pro.py --validate-rdf "$RDF"
-```
+`probe --inventory-only` 读取契约和任务并列清单。完整 `probe` 默认读取 case 所在目录或 `--input-dir` 中的实际文件。材料清单复杂时用 `--input FILE [FILE ...]` 指定文件及稳定顺序。目录中的未支持材料以诊断列出。Harbor 的输入和输出子树受保护。测试或独立运行指定独立的工作和输出目录，必要时把 `--output-dir` 也传给探针和审计。
 
-解析命令报告 `ok`、来源数和锚点数。有锚时返回 0，具体缺口见索引的 `issues`。结果校验器保留原交付文件，在 `--work-dir` 写入 `verify_report.json` 并向 stdout 输出同一 JSON。工作目录默认是 `/app/work`，本地调用可指定其他目录。保护 `/input` 和 `/app/output` 及其子树。CLI 用法错误返回 2。
+| 格式 | `locator` | 复核信息 |
+| --- | --- | --- |
+| Markdown、TXT | `L9` | 文件中的 1 起算行号 |
+| JSON | `/sections/0/text` | RFC 6901 路径，`""` 表示根值，字符串按解码后内容匹配，数值保留原写法 |
+| JATS、XML | `/article[1]/body[1]/sec[1]/p[1]` | 同级序号和存在时的原生 ID |
+| PDF 文本、表格、OCR | `p2:l3`、`p2:t1:r3`、`p2:ocr3` | 1 起算物理页，后端、可用时的坐标和表格列 |
 
-## 工作索引字段
+`read` 的条件取交集，`--range START:END` 作用于过滤后的序号，`next_range` 返回下一批。`--grep` 搜原文字面，`--candidates` 选复合谓词、因果、比较或限制提示。源字节改变后重跑探针。索引中的候选句起止值按 Unicode 字符计数，区间左闭右开。
 
-| 字段 | 使用方法 |
-| --- | --- |
-| `version`、`case_id`、`input_hashes` | 索引版本、原始标识和 case/task 字节哈希。独立预览可省略 case/task。提供同一 case 的索引可核对证据。 |
-| `sources[].source_id`、`file`、`format` | 源 ID 按命令参数顺序分配，保留文件名与类型。保存索引后沿用该顺序，重建时复核源映射。 |
-| `bytes`、`sha256` | 实际文件的字节数与内容指纹。相同哈希可提示同字节副本。正式版与预印本分别核查。 |
-| `issues`、`pages` | 来源提取警告，以及 PDF 的物理页、使用的后端和检测到的表格数。 |
-| `anchors[].locator`、`text`、`kind` | 真实锚点、可匹配原文与类型。Markdown/TXT 使用 `L1` 等实际行号。JSON 使用 RFC 6901 JSON Pointer，空串是根。XML 使用局部名与同级序号的路径，`native_id` 保存有值的 XML ID。 |
-| PDF `page`、`bbox`、`method` | `p2:l3` 对应物理第 2 页的第 3 个重排文本行。bbox 用后端页坐标。引文跨行时提交多个锚，其顺序回原页复核。 |
-| PDF `p2:t1:r3`、`cells`、`table_method` | 表的行锚。文本以制表符保留列边界，Markdown 用竖线显示。`native` 表示后端识别，`alignment_candidate` 表示位置候选。都要回原页确认表头、行列、脚注。 |
-| PDF `p2:ocr3`、`page` | OCR 行锚与页号。候选仅供导航，逐字回原页确认，视觉信息写入证据。 |
+## 导出与终审
 
-PDF 分栏策略寻找复现的中部栏间空隙，再在通栏内容之间按列读。重复对齐且含数值的三列以上内容可以形成候选表。多级表头、曲线读数、混合图文、跨页表和行距特殊的版式需要原页复核。字符问题在索引以 `text_encoding_review` 标注。遇到空页、缺工具、OCR 无法辨认或格式读失败，优先保留已核对部分并登记受影响位置。
+审计默认从 `nanopublications`、`assertions`、`claims` 或 `records` 识别数组。`--assertions-key findings` 或 `--assertions-key result.findings` 可指定契约中的位置。语义复核使用 [审阅量表](references/rubric.md)。有独立断言文件时，可把文件作为审计输入。校验某个完整案例结果时同时传 `--case-json`。
 
-## 最终结果与断言字段
+- `--format contract-json` 生成 `contract_export.json`。提供案例时检查原契约，保持字段和值。`--format json-ld` 和 `--format trig-text` 生成 `nanopubs.json` 与 `nanopubs.txt`，可重复传参。
+- `validate --rdf FILE` 可校验其他导出。JSON-LD 可用全 IRI 或离线内联映射，TriG 支持命名图、前缀、普通、数值、语言和类型字面量及分号和逗号。相对 IRI、远程上下文、空白节点、集合和复杂 JSON-LD 扩展需用相应的 RDF 工具处理后，再按此四图形态核验。
+- `deliver --draft DRAFT` 发布首版。`finalize --draft DRAFT` 发布修订版，省略草稿时核对并更新现有结果。`--artifact SOURCE=RELATIVE_PATH` 可重复。路径写入案例允许的输出字段，也可由工具登记到 `artifacts`。契约使用自定义登记字段时可以传 `--artifacts-key FIELD`，复查时使用同一参数。
+- 终审检查严格 JSON、原始标识、Harbor 字段、可机检的显式契约、声明文件、U+FFFD 和围栏。开放契约接受额外键。显式封闭契约优先，受限时 `self_check` 可从 stdout 获取。支持直接字段、列表或字段描述及 JSON Schema 的 `properties`、`required`、`type`、`items`、`const`、`enum`、`allOf`、附加字段、模式和常用长度或数值界限。复杂关键字提示人工复核。
+- `verify` 退出 0 时报告 `status="success"`，即使案例本身诚实保留 `partial`。位置、引文、科研粒度、版式和显式 RDF 复核意见在 `warnings[]`。需要严查证据和四图时，以审计报告中可定位的错误为准。
 
-`case_id` 原样保留。公开契约字段为 `status`、`sources`、`uncertainty` 和 `change_records`，后三者默认用数组，若输入契约指定其他类型则按实际声明。将结果填入输入规定的字段，并按契约约束组合其他产物。用 `success` 表示任务覆盖、科学复核与机器门禁均通过。缺口尚在时，记录具体待核查内容及其范围。
-
-| 字段 | 数据与核查 |
-| --- | --- |
-| `id`、`statement` | 每条唯一且在修订中可追踪的 ID 和可独立判断的单句陈述。 |
-| `subject`、`relation`、`object` | 非空的实体角色、受控谓词与对象。自定义关系同时给 `custom_relation.name`、`subject`、`object` 和 `basis`。 |
-| `conditions`、`qualifiers` | 保存影响断言成立的范围与口径，例如对照、样本、时间、方法以及统计限定。有显式空值时在不确定项给原因。 |
-| `confidence`、`confidence_basis` | `high`、`medium`、`low` 和可复核依据。依据来自当前证据质量、条件完整性与冲突情况。 |
-| `evidence[]` | 包含 `source_id`、`locator`、逐字 `evidence_quote`、`evidence_type`、`attribution`。PDF 同时提供物理 `page`，有 XML 原生 ID 时可另记。 |
-| 证据附加项 | 重复出现的引文使用零起算的 `char_start`。推论必填 `inference_basis`。转述保留原 `citation`，跨锚用 `citation_locator`。表格和 OCR 的 `visual_review` 应记录实际回查。 |
-| `sources[]` | 证据记录引用的源 ID 必须可在结果与索引两端找到，SHA-256 和字节数相同。同步记录可核实的题名、作者、年份、DOI、出版身份、版本及元数据依据。缺失项在不确定性说明。 |
-| 冲突与变更记录 | 契约提供 `conflicts` 时用其记录涉及的断言 ID 和比对依据，否则在允许的审阅记录项中保留。每次重大修订写入原断言对应的变更识别符与依据。 |
-
-硬门禁返回 1 并将诊断写入 `errors[]`。检查严格 JSON、重复键、`case_id`、四个公开运行时字段、原始契约、声明产物、U+FFFD、PUA 与 CID 乱码。声明产物可用 `artifacts`、`output_files` 或 `claims_path` 等输出路径字段，支持文件路径字符串或含 `path` 的描述符。相对路径以最终结果所在目录为基准。只有显式传入 `--rdf` 时检查四图语法和结构。
-
-契约门禁支持字段列表、字段包装、直接字段及 JSON Schema 的 `properties`、`required`、`type`、`items`、`minItems`、`maxItems`、`const`、`enum`、`allOf`、`additionalProperties`、`patternProperties` 及常用长度和数值界限。数字和布尔值分别比较，包括嵌套的 `const`、`enum`。未实现的契约关键词会提示覆盖缺口，需按原始契约复核。
-
-QA 自动发现 `assertions`、`nanopublications`、`claims` 和 `records` 的列表，也扫描已声明的 JSON 产物。自定义容器可用 `--assertions-key` 指定。可选的 `--source-outline` 默认读取工作目录的 `source_outline.json`。可选的 `--review-json` 接受规范 `assertions`、`sources` 和绑定最终结果字节的 `result_sha256`。审阅文件或索引不可用时发出提示。
-
-无结构或契约错误时返回 0，JSON 含 `ok: true`、空 `errors[]` 和可读 `warnings[]`。未发现断言、关系词、引文偏移、置信度、归属、视觉复核、页码和来源哈希提示都属于 QA。按材料核实这些线索。对于封闭契约，保留其字段形态，按实际材料补证据或记录不确定性。
-
-## RDF 与能力边界
-
-按需要导出 TriG 或 JSON-LD。RDF 门禁核验四个非空命名图之间的连接、类型、唯一性和出处引用。每条断言对应的来源、引文、定位和版本仍须人工核对。当前内容 ID 可用本地 URN。若案例要求签名、Trusty URI 或特定词表，按案例要求另行生成并检验。[Nanopublication Guidelines](https://nanopub.net/docs/guidelines/)
-
-rdflib 未安装时，TriG 回退支持命名图、绝对 IRI、声明的前缀、`a`、分号/逗号、常规双引号字面量与数字或布尔字面量。JSON-LD 回退支持展开的 `@id`、`@graph`、`@type`、`@value`，也支持顶层简单内联前缀对象。离线校验限制远程上下文和导入。文件内声明基址的相对 IRI、图内空白节点、RDF 集合及复杂内联上下文可由 rdflib 处理。固定案例的格式与覆盖以实际证据为准。
+旧入口省略 `probe` 或 `verify` 仍可运行。旧的 `--validate-rdf` 转入同一离线 RDF 检查。公平对照与计数口径见 [自评方法](references/self_eval_benchmark.md)，版本见 [CHANGELOG](CHANGELOG.md)。

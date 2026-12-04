@@ -1,110 +1,221 @@
 ---
 name: literature-kg-builder
-description: Build an evidence-linked knowledge graph from research papers. Use for extracting scientific entities and directed relations, aligning concepts across independent papers, and executing queries with auditable JATS paragraph or physical PDF page provenance.
+description: 从论文抽取可回源的科研实体和有向关系，核对跨篇别名与同名冲突，执行多跳、条件对照和证据缺口查询。用于交付带 JATS 段落或 PDF 物理页定位的结构化文献图谱。
 ---
 
-# 文献知识图谱构建 · High-Gain Production v3.0
+# 构建可回查的文献知识图谱
 
-## 打开本次案例
+## Harbor 入口与时间预算
 
-先读 `/input/task.md` 和 `/input/case.json`，记下案例问题、真实材料、`case_id` 及 `output_contract` 的字段、类型和指定产物。若有资源清单，查看 `environment/resources.yaml`。
-运行 `python3 /skills/weekly-skill/scripts/kg_workbench_pro.py`，从 `/app/work/corpus_index.json` 和分篇 `paper_1_clean.md`、`paper_2_clean.md` 取证。工作台报告缺件和解析错误。
-尽早由你写 `/app/output/result.json`，设诚实的 `status: "partial"` 并保存已核实的来源、产物与缺口。仅声明已经落盘的产物。材料不可用时记录缺失项及可接管的位置。
-先覆盖两篇论文与指定问题，再扩展有独立证据的实体和查询。运行预算为 64 次模型请求、900 秒、单次响应 16,384 tokens。
+Harbor 把技能装在 `/skills/weekly-skill`。读 `/input/task.md`、`/input/case.json` 和实际材料。若有 `environment/resources.yaml`，据它定位资料和工具。依据实文识别主题和版本。
 
-## 1. 锁定逐篇身份和原文锚点
+在 `/app/work` 暂存，在 `/app/output` 交付 `result.json` 和声明的产物。原 `output_contract` 覆盖本页的字段、类型、内嵌或外置形式、文件名和格式。保留原 `case_id`、`status`、`sources`、`uncertainty`、`change_records` 及所有契约字段。按契约映射工作图字段并保留回查 ID。任务若要求办公或图形产物，一并交付实际渲染预览。
 
-- 以 `corpus-manifest.json` 的逐篇 DOI、作者、许可和声明哈希对照 `primary-material.json` 与 `secondary-material.json`。从 `files` 取本地 SHA-256，保留声明哈希的原用途。
-- `material.json` 根 DOI、标题、作者属于第一篇。汇总段落按显式身份或唯一的段落 ID 与文本匹配归属。遇到同一 ID 跨篇重用时，以 `(source_id, paragraph_id)` 查找并核对引文。
-- 两篇各有独立的 `source_id`。将同一 DOI 的分发格式归到同一来源。卷期页范围、索引顺序和生成预览页只作阅读辅助。修订包的证据写组织方 JATS `paragraph_id`，省略 `page`。
-- 每条实质节点、边、合并决定及冲突的 `evidence[]` 放 `source_id`、`paragraph_id`、`quote`。必要时加 `path` 指明变体文件。短引保留原语种和关键限定词，可折叠排版空白。
-- 取证命令示例为 `python3 /skills/weekly-skill/scripts/kg_workbench_pro.py --index /app/work/corpus_index.json --get "$SID" "$PID"`。先按节标题、关键词和同义词定位，再读整段及邻段。
-- 图注或表注有真实段落锚点时可引用文字结论。合同要求精确值时回看对应行、列、单位和分组。输入未提供图像像素、补充附件或底层数据时，将对应信息记为 `unverified_or_missing`。
-- 对公式、上下标或符号有歧义时打开 `secondary-publisher.xml` 核对同一段元素。用索引 `variants` 追溯文本差别，保留能逐字匹配的引文，并在结构化条件中解释排版。
-- 对另有真实 PDF 的案例，保留提取器物理页序和该页原句，明确区分物理页与印刷页。扫描页或缺字页未取得可靠文字时记录页级缺口。
+预算为 **64 次模型请求、900 秒、每次响应 16k tokens（16,384，含推理）**。以运行时记录为准。工作台的阶段计时从第一次启动或传入的 Unix 时间起算。重跑同一工作区沿用该计时。
 
-## 2. 分篇提取实体与上下文
+| 最晚时点 | 应已保存的进度 |
+| --- | --- |
+| `<=150s` | 识别论文与材料缺口，发布早期结果 |
+| `<=660s` | 提取两篇关键节点与边，审阅跨篇身份 |
+| `<=780s` | 实际查询入图并回放审计，修复错篇、错引、反向边和误并 |
+| `<=840s` | 定稿并通过结构核验，留出修复时间 |
 
-按摘要、方法、结果、讨论和限制分两遍阅读。第一遍为每篇建立对象和条件表，第二遍逐条寻找支撑指定问题的关系。每遍保留已核实的阶段产出。
-- 优先提取研究者、材料概念、物理样本、方法、方法实例、任务、数据集、实验、指标、结果、结论和条件。按实际领域细分类型，保持同类记录字段一致。
-- 概念用 `scope: "concept"`。本研究中的配方、批次、对象、训练版本、数据划分或条件用 `paper_instance`。外部对象具备可核对的持久标识时用 `identified_object`。
-- 节点 `id` 稳定且可读，实例加入逐篇命名空间。多次出现只添加别名、引文和真实受支持属性。显示名保留规范称谓，原词进入 `aliases[]`。
-- 先写原文表述，再做空白、大小写、连字符和 Unicode 归一化以生成候选。保留化学计量、上下标、前缀、模型版本、数据划分、物种等能区分对象的 token。
-- 从指标名称区分一次观测。结果节点携带原值、单位、组别、时间点、摘要统计类型和可见的不确定区间；统一单位时并列保留原值、换算与精度。
-- 记录否定、未测量、未报告、无显著差异和作者限制。结论节点要能回查主张；涉及常识背景或转述时保留归属，完整写入原材料文字支撑的层次。
+先保住一份诚实的 `partial`，再扩展覆盖。临近时限时交付已核实的图、已执行的查询和仍未覆盖的范围。
 
-对重点对象做一轮覆盖检查。
+### 1. 启动探针，发布第一份结果
 
-1. 逐篇对照方法与结果列出对象、处理条件、指标和主要观测。
-2. 查同一缩写的首次展开、手工实验标签和所有受限语境。
-3. 为每个结果明确陈述者、比较基线和适用区间。
-4. 从拟回答的问题反查端点，补足遗漏的节点或记录材料缺口。
-
-## 3. 抽取可复核的有向关系
-
-- 对每条边先写「谁、对谁、做了什么、在何种条件下」，再映射词表。常用方向为实验 → 方法的 `uses`、实验 → 数据集的 `evaluated_on`、实验 → 指标的 `measured_by`、实验 → 结果的 `reports`。
-- 比较边从被评估对象指向基线；`outperforms` 附指标方向、比较条件和原文比较措辞。只报告并排数值时可记录比较背景并保留两条结果，优势主张需要明确证据。
-- `supports`、`contradicts` 从证据陈述指向目标陈述。因果边须有研究设计和原文主张支撑。观察到的相关可独立表达，明确适用群体、条件和证据强度。
-- 共现、同段引用和图上的可达性提供调查线索。逐边核对谓词、方向、否定、基线、数字和限定词后再写图。方向难定时保留原句及问题。
-- 区分作者观测、作者解释、假说和引用他人的结果。用 `attribution` 保留陈述者，原文直接陈述的事实可标 `observed_fact`。作者推测要保留推测词。
-- 将条件写入 `conditions[]`。当实验、时间点、数据划分或比较基线不同，保留并行边及不同 ID。条件相同且主张一致的同篇重复边可汇集证据。
-- 高置信度对应主语、谓词、宾语、条件均明确的原句或同段可核查证据。中等置信度用于跨句回指或明示定义的对齐，附依赖语句。低置信度进入待核查项。
-- `inference` 附前提边 ID、跨步条件和解释；`unverified_or_missing` 写具体缺口、可查范围与下一落点。精确段落定位、证据充分性和跨篇同一性各自判断。
-
-复核数值或方向时回到最小证据窗口。
-
-- 比较级和否定词与结论放在同一证据记录内，另用邻段补足指代。
-- 将「未检测到」「检验未达显著」和「未报告」作为不同的证据情形。
-- 方法段仅能证实操作条件时，去结果段寻找测量结论的独立原句。
-- 对照图表正文与图注是否在描述相同面板、群组与单位。
-
-## 4. 跨篇消歧与冲突处置
-
-- 先比对类型与层级，再比对正式标识、定义和属性。一篇明示缩写与展开式时加别名。跨篇缩写同时对照领域含义、任务及定义。
-- 同一 DOI、明确版本标识或原文明示同一对象可建立相应身份。共享术语足以提名概念候选；共享定义及语义边界受支持后，可合并概念并保留两篇各自的实例与关系。
-- 合并使用 `merge_decisions[]`，记录 `from_id`、`into_id` 或已共享的 `node_id`、`scope`、理由、支持证据及置信度。检查合并后两篇使用条件和结果仍各自独立。
-- 同名方法实例、物理样品、模型、实验和数据集版本缺少同一性证明时，保留逐篇 ID，并在 `non_merge_decisions[]` 记录双方原句及判据。可让各实例以 `implements` 指向同一个概念。
-- 冲突前对齐研究对象、指标定义与方向、单位、比较基线、样本、时间点和统计口径。条件不同用独立观察记录；同口径结论相左时用 `conflicts[]` 绑定双方节点或边和原句。
-- 区分源内冲突、跨篇主张冲突、术语歧义、格式差异和信息缺失。源内矛盾保留两处引文和条件。证据不足以裁决时记录尚缺的测量或上下文。
-- 增量时从旧图的 ID 与来源边开始去重。加入新证据沿用旧 ID；已存在的多个 ID 记录映射与受影响的边。用 `change_records[]` 记录实际新增、补证、别名或冲突及来源。
-- 领域词表、方向和审阅表见 [实体与关系方法](references/kg_rubric_and_patterns.md)。
-
-合并后回查两篇的原始显示名及各自实例端点。若合并破坏了条件、时间或版本信息，撤回并记录判据。
-
-### 示例 / Illustrative Example 1 · JATS 证据与有向边
-
-下列两段是自造接口示例，用本次输入的实际对象与段落替换。
-
-```json
-{"nodes":[{"id":"a:test","label":"Chamber test","type":"experiment","scope":"paper_instance","evidence":[{"source_id":"a","paragraph_id":"p1","quote":"The chamber test used an optical probe at 20 °C."}]},{"id":"a:probe","label":"Optical probe","type":"method_instance","scope":"paper_instance","evidence":[{"source_id":"a","paragraph_id":"p1","quote":"an optical probe"}]}],"edges":[{"id":"a:uses-probe","source":"a:test","target":"a:probe","type":"uses","conditions":["20 °C"],"attribution":"author_observation","evidence_level":"observed_fact","confidence":"high","evidence":[{"source_id":"a","paragraph_id":"p1","quote":"The chamber test used an optical probe at 20 °C."}]}]}
-```
-
-### 示例 / Illustrative Example 2 · 同术语实例不合并
-
-```json
-{"merge_decisions":[],"non_merge_decisions":[{"from_id":"a:probe","into_id":"b:probe","reason":"Same method label; different study setups and no shared identifier.","evidence":[{"source_id":"a","paragraph_id":"p1","quote":"an optical probe at 20 °C"},{"source_id":"b","paragraph_id":"p1","quote":"a newly assembled optical probe at 35 °C"}]}],"conflicts":[]}
-```
-
-## 5. 执行有研究意义的查询
-
-- 按案例问题写至少三条有清楚作用域的问题。让查询分别说明研究的直接关系、跨篇共有概念或条件差异，以及冲突、证据缺口或有意义的多跳路径。
-- `neighbors` 给节点 ID、入边或出边方向及可用的来源、关系、条件过滤，回答某篇如何做实验或某个结果由哪种条件产生。
-- `cross_paper_shared` 遍历已通过身份审阅且有独立来源边的节点。列出各篇短引及它们的独立实验和适用条件，说明哪些实例不能联结。
-- `conflicts` 返回已记录冲突及双方证据。查询为空时记录实际检查范围与不可确定项。使用 `path` 查询时给方向、端点和跳数上限。
-- 对实际边运行图分析。多跳链列出每一跳的有向边、来源、条件及推理边界。遇到跨篇环境差异，限制为结构可达性或证据缺口。
-- 保留每次执行的参数、状态、结果子图、原文短引和限制。每段回答说明哪些是 `observed_fact`，哪些是 `inference`，哪些是 `unverified_or_missing`。
-- 对弱连通分量、度中心性和跨篇桥接点用于定位结构与覆盖问题。桥接点只说明证据分布，科学重要性和同一性仍依赖原文与显式审阅。
-- 检查至少一条结果能从查询子图沿边 ID 回读短引，并从短引返回原论文位置。
-
-## 保存与复核
-
-将含 `nodes`、`edges` 和决策的候选图及查询规格写入工作目录，运行下列分析，将证据充分的查询解释补入最终图谱。完整用法见 [README](README.md)。
+用 Bash 运行。路径按安装位置回退。可设 `SKILL_DIR` 或覆盖输入、工作和输出目录。
 
 ```bash
-R15=/skills/weekly-skill
-python3 "$R15/scripts/kg_workbench_pro.py" --work-dir /app/work \
-  --analyze-graph /app/work/graph.json --queries /app/work/queries.json
+export PYTHONDONTWRITEBYTECODE=1
+R15_START=$(date +%s)
+S=/skills/weekly-skill/scripts
+if [ ! -f "$S/kg_workbench_pro.py" ]; then
+  for candidate in "${SKILL_DIR:-/app/submission}/scripts" /app/submission/scripts \
+      "$PWD/scripts" "$PWD/submissions/reading-15-kg/scripts"; do
+    if [ -f "$candidate/kg_workbench_pro.py" ]; then S="$candidate"; break; fi
+  done
+fi
+test -f "$S/kg_workbench_pro.py" || { echo "Set SKILL_DIR to the installed skill"; exit 1; }
+I=${R15_INPUT:-/input}
+W=${R15_WORK:-/app/work}
+O=${R15_OUTPUT:-/app/output}
+C="$I/case.json"
+
+cat "$I/task.md" "$C"
+python3 "$S/kg_workbench_pro.py" probe --case-json "$C" --task-md "$I/task.md" \
+  --work-dir "$W" --started-at "$R15_START"
 ```
 
-将审核后的图谱 JSON、GraphML 和所需报告发布到 `/app/output`。在 `result.json` 保留原始 `case_id`、全部约定的 `output_contract` 字段、`status`、`sources`、`uncertainty`、`change_records`，以及实际查询结果和可追溯产物。
-运行 `python3 "$R15/scripts/verify_kg_pro.py"`，读 `/app/work/verify_report.json`。结构错误先修复，取证警告回到原文检查。核实两篇、每条实质记录、各查询和合同后才设置 `status: "success"`，并重跑校验。
+探针写 `corpus_index.json` 和 `paper_units.md`。查看逐篇可用单元和缺件。来源声明哈希与文件 SHA-256 分别保存。
+
+把当前结果写进 `$W/result-draft.json`，按契约填已知值、允许的空值和待补项。命令示范外置图 `graph.json`，先在工作区保存草图。契约要求内嵌时将图写入草稿并省略 `--copy`。
+
+```bash
+python3 "$S/verify_kg_pro.py" deliver --case-json "$C" --work-dir "$W" \
+  --output-dir "$O" --draft "$W/result-draft.json" \
+  --copy "$W/graph-draft.json" graph.json
+python3 "$S/kg_workbench_pro.py" clock --work-dir "$W"
+```
+
+### 2. 逐篇读原文，先定实体和条件
+
+先读每篇设计和对象，再按题目查结果与限制。下段默认取第一篇可读来源。设置 `R15_SOURCE`、`R15_SECTION`、`R15_GREP` 可缩小范围。
+
+```bash
+SID=${R15_SOURCE:-$(python3 -c 'import json,sys; print(next(s["source_id"] for s in json.load(open(sys.argv[1],encoding="utf-8"))["sources"] if s["paragraphs"]))' "$W/corpus_index.json")}
+python3 "$S/kg_workbench_pro.py" read --work-dir "$W" \
+  --source "$SID" --section "${R15_SECTION:-}" --grep "${R15_GREP:-}" --range 1:6
+python3 "$S/kg_workbench_pro.py" candidates --work-dir "$W" --range 1:8
+```
+
+`--grep` 忽略大小写按字面匹配。`--range` 是过滤后从 1 起的闭区间，从 `next_start` 续读。单元用 `--get SOURCE_ID UNIT_ID` 回查，长段按 `next_text_offset` 配合 `--offset` 读取。用 `--path` 或 `--variant` 选文本版，逐字复制短引，保留标点和内部空白。
+
+#### 材料身份和锚点
+
+- 用 `corpus-manifest.json` 对照分篇原件。汇总 `material.json` 根 DOI、作者和标题属于第一篇。汇总段按条目身份或唯一段落 ID 加正文匹配归属。相同段落 ID 用 `(source_id, paragraph_id)` 区分。
+- JATS/XML 证据写 `{"source_id":"…","paragraph_id":"…","page":null,"quote":"…"}`。实际 PDF 证据写 `{"source_id":"…","unit_id":"pdf-page-2","page":2,"quote":"…"}`。PDF 页从文件第一页计数，空白页照计。原题修订包的正文是 JATS 段落，没有 PDF 页码。卷期页、印刷页标签和索引序号可只作为附注。
+- 同一论文的 JSON 与 XML 共用来源。公式、上下标或空白变体查看 `secondary-publisher.xml`，引用时带 `path`。普通文本填生成的 `unit_id` 和 `page: null`。
+- 若扫描页缺文本，可用已装的渲染或 OCR 工具按实页确认。图注只支持实际写出的信息。标明未附的图像、原始数据或补充材料影响哪些断言。
+
+#### 分篇抽取
+
+1. 节点给稳定 `id`、`label`、`type`、`scope`、`evidence[]` 与必要别名。样品、版本、切分、实验和数值结果用逐篇 `paper_instance`。类别用 `concept`，凭持久标识确认的对象用 `identified_object`。
+2. 分别记录指标定义和实际测量。结果节点保留对象、组别、时间、单位、统计口径和原值。换算保留依据。
+3. 短引保留否定、限制与指代。回指跨段时列两段并说明关系。原文否定、未达显著、材料未报告各有相应记录。
+
+### 3. 建立有向边，审阅跨篇身份
+
+`edges[]` 给 `id`、`source`、`relation`、`target`、`direction: "source_to_target"`、`conditions[]`、`evidence_strength` 和 `evidence[]`。从实际主体指向客体。比较边保留基线、指标方向、工况和原值。条件数组用边引文中的原文短语，逐篇保留。
+
+`direct` 需要原文给出关系与方向。用 `witness` 记录同一短引的 `source_form`、`predicate`、`target_form`，两端登记为节点名或别名。被动语序用 `order: "target_first"` 及带被动标记的谓词。常用谓词有机械核对规则，仍需回原文确认。
+
+`reported` 留陈述归属。共现和推测写入 `uncertainty[]`。`inferred` 用 `premise_edge_ids` 与 `reason` 解释推导。关系缺证可留在查询缺口或标 `insufficient`。查询传 `include_inferred: true` 可纳入有前提的推断边。
+
+审阅 `merges[]` 时逐条保留原实体 ID 和原文。
+
+- 别名依原文展开、定义或指代确认。跨篇核对对象层级、标识、定义和用途。用缩写候选定向找原文。
+- 共享概念用 `decision: "merge"`、`node_id`、`scope: "concept"`、`basis: "shared_definition"` 和 `reason`。每条 `members[]` 带 `entity_id`、`source_id`、`surface_form`、`scope`、`evidence[]`。规范节点也保留双方证据。两篇的实例、工况、测量值和结论分别挂在逐篇对象上。
+- 合并同一对象要有持久标识或明确互指。填 `scope: "same_object"`、`basis: "persistent_identifier"` 或 `"explicit_coreference"`，保留双方 `identity_key` 和原句。用原文核对版本、批次和配置。
+- 对同名异义、同名不同实例和未能对齐的版本写 `decision: "keep_separate"`、双方 `node_ids`、`reason` 和逐篇成员证据。术语可共同指向上层概念，实验关系各自保留。
+- 用 `conflicts[]` 保留可比口径下的原文分歧，写两侧 `evidence[]`、涉及的 `nodes[]` 或 `edges[]`、`reason` 和待补材料。由不同条件解释的观测并列保存。
+
+按需查实体类型、边的方向和自查表。 [图谱字段与审阅参考](references/rubric.md)
+
+### 4. 执行查询，回放审计
+
+把草图存为 `$W/graph-draft.json`，把问题规格数组存为 `$W/query-specs.json`，每题给 `id`、`question`、`type` 和实际图节点 ID。至少设计三个对案例有用的问题。
+
+| 类型 | 可用参数与返回意义 |
+| --- | --- |
+| `path` | `source`、`target`、`max_depth`。寻找最短有向链，同长按边 ID 遍历。多跳返回推理级别和逐跳依据 |
+| `compare` | 共享概念 `node`，可选 `relation` 或 `entity_type`。按独立论文列出已审阅概念的相关边和条件 |
+| `unsupported` | `source`、`relation`、`target`。找到正向支撑边就返回，缺证时以「材料未支持」标记请求 |
+| `neighbors` | `node` 与 `direction: out/in/both`。追查直接作用对象或上游 |
+| `conflicts` | 可选 `node` 或 `source_id`。检索已记录的原文分歧 |
+
+`relation`、`condition` 和 `source_id` 可过滤边。`condition` 取完整条件值。`steps[].evidence_indices` 从 0 起索引查询的 `evidence[]`。用 `subgraph` 的 ID 和 `comparisons` 的逐篇分组核对每跳条件。无命中时说明已查范围与所缺证据。
+
+```bash
+python3 "$S/audit_and_query_kg.py" query --work-dir "$W" \
+  --graph "$W/graph-draft.json" --queries "$W/query-specs.json"
+python3 - "$W" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+work = Path(sys.argv[1])
+graph = json.loads((work / "graph-draft.json").read_text(encoding="utf-8"))
+queries = json.loads((work / "kg_queries.json").read_text(encoding="utf-8"))
+graph["queries"] = queries["queries"]
+(work / "graph.json").write_text(json.dumps(graph, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+python3 "$S/audit_and_query_kg.py" audit --work-dir "$W" --graph "$W/graph.json"
+python3 "$S/kg_workbench_pro.py" clock --work-dir "$W"
+```
+
+用 `kg_audit.json` 的 `counts`、`findings` 和 `nearest_match` 定位问题。改图后重跑查询和审计。科学同一性、术语等价与因果判断需回原文审阅。
+
+### 5. 定稿并执行只读门禁
+
+按案例契约更新 `$W/result-draft.json`，交代实际查询、缺口和冲突，记录变更 ID 与来源。加入论文时沿用稳定 ID，记录必要映射并重跑查询。下面以外置图为例。
+
+```bash
+python3 "$S/verify_kg_pro.py" finalize --case-json "$C" --work-dir "$W" \
+  --output-dir "$O" --draft "$W/result-draft.json" --copy "$W/graph.json" graph.json
+python3 "$S/verify_kg_pro.py" verify --case-json "$C" --work-dir "$W" \
+  --output-dir "$O" > "$W/verify_report.json"
+cat "$W/verify_report.json"
+```
+
+`deliver` 发布草稿。`finalize` 可发布更新稿或省略 `--draft` 刷新已交付结果的自查。可重复 `--copy 源 交付相对路径`。助手带入原案例标识和契约常量，补充 `self_check` 并保留自定义字段。根据实读和实际交付设状态。可给查询加 `--graphml` 导出。
+
+`verify` 只读，结构报告写到标准输出。先修 `errors[]` 中的无效 JSON、重复键、必填或类型问题、缺失的声明产物、替代字符或未闭合围栏。覆盖、图谱审阅与引文建议走 `warnings[]`。报告的 `status: "success"` 表示门禁通过。作品状态由 `result_status` 单列，可以是 `partial`。可本地复跑同一份示例。 [示例命令](examples/minimal_example.md)
+
+## Example A · Illustrative Example · 成功
+
+相机记录输出摘录。各次实施保留局部 ID 和原照明。完整节点、关系和查询证据见 [示例输出图](examples/output/graph.json)。
+
+```json
+{
+  "case_id": "illustrative-amber-slate",
+  "status": "success",
+  "sources": [{"source_id": "bench-a"}, {"source_id": "bench-b"}],
+  "uncertainty": ["Slate 试验使用 Amber averaging pass 的关系在材料中未得到支持。"],
+  "change_records": [{"action": "align", "node_id": "concept:frame-averaging"}],
+  "edges": [{
+    "id": "bench-a:uses-averaging", "source": "bench-a:trial", "relation": "uses",
+    "target": "bench-a:averaging-pass", "direction": "source_to_target",
+    "conditions": ["fixed lighting"], "evidence_strength": "direct",
+    "evidence": [{"source_id":"bench-a","paragraph_id":"p1","page":null,
+      "quote":"The Amber trial used the Amber averaging pass under fixed lighting."}]
+  }],
+  "merges": [{
+    "decision": "merge", "node_id": "concept:frame-averaging",
+    "reason": "两处都用 combines consecutive camera frames 定义概念。",
+    "members": [
+      {"source_id":"bench-a","entity_id":"bench-a:frame-averaging","surface_form":"Frame Averaging"},
+      {"source_id":"bench-b","entity_id":"bench-b:frame-averaging","surface_form":"Frame Averaging"}
+    ]
+  }, {
+    "decision": "keep_separate", "node_ids": ["bench-a:rsc", "bench-b:rsc"],
+    "reason": "RSC 在两篇分别展开为 Residual Signal Check 和 Reference Scale Calibration。"
+  }],
+  "queries": [
+    {"id":"q-path","executed":true,"status":"answered","evidence_level":"inference","subgraph":{
+      "nodes":["bench-a:averaging-pass","bench-a:trial","concept:frame-averaging"],
+      "edges":["bench-a:uses-averaging","bench-a:implements-averaging"]}},
+    {"id":"q-compare","executed":true,"status":"answered","subgraph":{
+      "nodes":["bench-a:averaging-pass","bench-b:averaging-pass","concept:frame-averaging"],
+      "edges":["bench-a:implements-averaging","bench-b:implements-averaging"]}},
+    {"id":"q-gap","executed":true,"status":"insufficient_evidence","unsupported_relations":[
+      {"source":"bench-b:trial","relation":"uses","target":"bench-a:averaging-pass","status":"材料未支持"}]}
+  ],
+  "self_check": {"status":"success","warnings":[],"graph_checks":[
+    {"citations_checked":30,"citations_matched":30,"queries_replayed":3}
+  ]}
+}
+```
+
+## Example B · Illustrative Example · 部分完成
+
+转查同一示例记录的相机增益。Amber 的方案和日志有分歧，Slate 文本未报告增益。下面是该问题的结构化输出示意。
+
+```json
+{
+  "case_id": "illustrative-camera-gain",
+  "status": "partial",
+  "sources": [{"source_id":"bench-a"}, {"source_id":"bench-b"}],
+  "uncertainty": ["Amber 运行时增益无法确定，需核对相机生效配置。","Slate 材料未报告增益，无法完成跨篇对照。"],
+  "change_records": [{"action":"record_conflict","id":"amber-gain","reason":"同一试验的方案和日志对设置表述不同。"}],
+  "conflicts": [{
+    "id":"amber-gain","nodes":["bench-a:trial"],
+    "reason":"两处描述分别声称使用 manual gain 与 automatic gain，缺生效配置。",
+    "evidence":[
+      {"source_id":"bench-a","paragraph_id":"p4","page":null,"quote":"The Amber trial protocol says the camera used manual gain."},
+      {"source_id":"bench-a","paragraph_id":"p5","page":null,"quote":"The Amber trial log says the camera used automatic gain."}
+    ]
+  }],
+  "queries_pending":["跨篇增益可比性待取得 Slate 增益和 Amber 生效配置。"]
+}
+```

@@ -1,0 +1,25 @@
+[
+  {
+    "id": "q-path",
+    "type": "path",
+    "question": "How does the Amber trial reach the shared concept?",
+    "source": "bench-a:trial",
+    "target": "concept:frame-averaging",
+    "max_depth": 3
+  },
+  {
+    "id": "q-compare",
+    "type": "compare",
+    "question": "Under which separate conditions do the passes implement FA?",
+    "node": "concept:frame-averaging",
+    "relation": "implements"
+  },
+  {
+    "id": "q-gap",
+    "type": "unsupported",
+    "question": "Does the Slate trial use the Amber averaging pass?",
+    "source": "bench-b:trial",
+    "relation": "uses",
+    "target": "bench-a:averaging-pass"
+  }
+]

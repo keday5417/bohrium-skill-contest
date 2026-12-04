@@ -1,0 +1,29 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "source_id": "bench-a",
+  "doi": "10.0000/example.amber",
+  "title": "Amber camera notes",
+  "authors": [
+    "A. Linden"
+  ],
+  "license": "CC0-1.0",
+  "paragraphs": [
+    {
+      "paragraph_id": "p1",
+      "section": "Methods",
+      "text": "The Amber trial used the Amber averaging pass under fixed lighting.",
+      "source_id": "bench-a"
+    },
+    {
+      "paragraph_id": "p1",
+      "section": "Methods",
+      "text": "The Slate trial used the Slate averaging pass under dim lighting.",
+      "source_id": "bench-b"
+    },
+    {
+      "paragraph_id": "p2",
+      "section": "Methods",
+      "text": "The Slate averaging pass implemented Frame Averaging (FA) under dim lighting. Frame Averaging (FA) combines consecutive camera frames."
+    }
+  ]
+}

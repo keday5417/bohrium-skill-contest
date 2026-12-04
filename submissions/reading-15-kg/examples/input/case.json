@@ -1,0 +1,24 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "case_id": "illustrative-amber-slate",
+  "inputs": {
+    "manifest": "corpus/corpus-manifest.json",
+    "materials": [
+      "corpus/material.json"
+    ]
+  },
+  "output_contract": {
+    "direct_fields": {
+      "graph_path": "string",
+      "revision": {
+        "const": 1
+      },
+      "answer_scope": "string"
+    },
+    "artifacts": [
+      {
+        "field": "graph_path"
+      }
+    ]
+  }
+}

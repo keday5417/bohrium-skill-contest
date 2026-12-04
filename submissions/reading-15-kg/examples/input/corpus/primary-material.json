@@ -1,0 +1,37 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "source_id": "bench-a",
+  "doi": "10.0000/example.amber",
+  "title": "Amber camera notes",
+  "authors": [
+    "A. Linden"
+  ],
+  "license": "CC0-1.0",
+  "paragraphs": [
+    {
+      "paragraph_id": "p1",
+      "section": "Methods",
+      "text": "The Amber trial used the Amber averaging pass under fixed lighting."
+    },
+    {
+      "paragraph_id": "p2",
+      "section": "Methods",
+      "text": "The Amber averaging pass implemented Frame Averaging (FA) under fixed lighting. Frame Averaging (FA) combines consecutive camera frames."
+    },
+    {
+      "paragraph_id": "p3",
+      "section": "Methods",
+      "text": "Residual Signal Check (RSC) detected a residual signal in the Amber trial."
+    },
+    {
+      "paragraph_id": "p4",
+      "section": "Setup",
+      "text": "The Amber trial protocol says the camera used manual gain."
+    },
+    {
+      "paragraph_id": "p5",
+      "section": "Setup",
+      "text": "The Amber trial log says the camera used automatic gain."
+    }
+  ]
+}

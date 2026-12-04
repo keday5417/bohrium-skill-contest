@@ -1,0 +1,27 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "papers": [
+    {
+      "source_id": "bench-a",
+      "doi": "10.0000/example.amber",
+      "title": "Amber camera notes",
+      "authors": [
+        "A. Linden"
+      ],
+      "license": "CC0-1.0",
+      "role": "primary",
+      "file": "primary-material.json"
+    },
+    {
+      "source_id": "bench-b",
+      "doi": "10.0000/example.slate",
+      "title": "Slate camera notes",
+      "authors": [
+        "B. Alder"
+      ],
+      "license": "CC0-1.0",
+      "role": "secondary",
+      "file": "secondary-material.json"
+    }
+  ]
+}

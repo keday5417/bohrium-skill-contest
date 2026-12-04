@@ -1,0 +1,71 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "case_id": "illustrative-amber-slate",
+  "nodes": [
+    {"id":"concept:frame-averaging","label":"Frame Averaging","type":"method","scope":"concept","aliases":["FA"],"evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."},{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]},
+    {"id":"bench-a:trial","label":"Amber trial","type":"experiment","scope":"paper_instance","evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber trial"}]},
+    {"id":"bench-a:averaging-pass","label":"Amber averaging pass","type":"method_instance","scope":"paper_instance","evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber averaging pass"}]},
+    {"id":"bench-a:rsc","label":"Residual Signal Check","type":"method","scope":"concept","aliases":["RSC"],"evidence":[{"source_id":"bench-a","paragraph_id":"p3","page":null,"quote":"Residual Signal Check (RSC)"}]},
+    {"id":"bench-b:trial","label":"Slate trial","type":"experiment","scope":"paper_instance","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate trial"}]},
+    {"id":"bench-b:averaging-pass","label":"Slate averaging pass","type":"method_instance","scope":"paper_instance","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate averaging pass"}]},
+    {"id":"bench-b:rsc","label":"Reference Scale Calibration","type":"method","scope":"concept","aliases":["RSC"],"evidence":[{"source_id":"bench-b","paragraph_id":"p3","page":null,"quote":"Reference Scale Calibration (RSC)"}]}
+  ],
+  "edges": [
+    {"id":"bench-a:uses-averaging","source":"bench-a:trial","relation":"uses","target":"bench-a:averaging-pass","direction":"source_to_target","conditions":["fixed lighting"],"evidence_strength":"direct","witness":{"source_form":"Amber trial","predicate":"used","target_form":"Amber averaging pass"},"evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"The Amber trial used the Amber averaging pass under fixed lighting."}]},
+    {"id":"bench-a:implements-averaging","source":"bench-a:averaging-pass","relation":"implements","target":"concept:frame-averaging","direction":"source_to_target","conditions":["fixed lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"The Amber averaging pass implemented Frame Averaging (FA) under fixed lighting."}]},
+    {"id":"bench-b:uses-averaging","source":"bench-b:trial","relation":"uses","target":"bench-b:averaging-pass","direction":"source_to_target","conditions":["dim lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"The Slate trial used the Slate averaging pass under dim lighting."}]},
+    {"id":"bench-b:implements-averaging","source":"bench-b:averaging-pass","relation":"implements","target":"concept:frame-averaging","direction":"source_to_target","conditions":["dim lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"The Slate averaging pass implemented Frame Averaging (FA) under dim lighting."}]}
+  ],
+  "merges": [
+    {"id":"align-fa","decision":"merge","node_id":"concept:frame-averaging","scope":"concept","basis":"shared_definition","reason":"Both notes define the operation as combining consecutive camera frames.","members":[{"source_id":"bench-a","entity_id":"bench-a:frame-averaging","surface_form":"Frame Averaging","scope":"concept","evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]},{"source_id":"bench-b","entity_id":"bench-b:frame-averaging","surface_form":"Frame Averaging","scope":"concept","evidence":[{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]}]},
+    {"id":"separate-rsc","decision":"keep_separate","node_ids":["bench-a:rsc","bench-b:rsc"],"reason":"The same abbreviation expands to a signal check and to a scale calibration.","members":[{"source_id":"bench-a","entity_id":"bench-a:rsc","surface_form":"RSC","scope":"concept","evidence":[{"source_id":"bench-a","paragraph_id":"p3","page":null,"quote":"Residual Signal Check (RSC)"}]},{"source_id":"bench-b","entity_id":"bench-b:rsc","surface_form":"RSC","scope":"concept","evidence":[{"source_id":"bench-b","paragraph_id":"p3","page":null,"quote":"Reference Scale Calibration (RSC)"}]}]}
+  ],
+  "conflicts": [],
+  "queries": [
+    {
+      "id": "q-path",
+      "question": "How does the Amber trial reach the shared concept?",
+      "spec": {"id":"q-path","type":"path","question":"How does the Amber trial reach the shared concept?","source":"bench-a:trial","target":"concept:frame-averaging","max_depth":3},
+      "executed": true,
+      "status": "answered",
+      "evidence_level": "inference",
+      "message": "已找到图中有向链路；结论限于逐跳证据与适用条件。",
+      "subgraph": {"nodes":["bench-a:averaging-pass","bench-a:trial","concept:frame-averaging"],"edges":["bench-a:uses-averaging","bench-a:implements-averaging"]},
+      "steps": [{"edge_id":"bench-a:uses-averaging","source":"bench-a:trial","relation":"uses","target":"bench-a:averaging-pass","conditions":["fixed lighting"],"evidence_strength":"direct","source_ids":["bench-a"],"evidence_indices":[0]},{"edge_id":"bench-a:implements-averaging","source":"bench-a:averaging-pass","relation":"implements","target":"concept:frame-averaging","conditions":["fixed lighting"],"evidence_strength":"direct","source_ids":["bench-a"],"evidence_indices":[1]}],
+      "evidence": [{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"The Amber trial used the Amber averaging pass under fixed lighting."},{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"The Amber averaging pass implemented Frame Averaging (FA) under fixed lighting."},{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber averaging pass"},{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber trial"},{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."},{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}],
+      "comparisons": [],
+      "conflicts": [],
+      "unsupported_relations": []
+    },
+    {
+      "id": "q-compare",
+      "question": "Under which separate conditions do the passes implement FA?",
+      "spec": {"id":"q-compare","type":"compare","question":"Under which separate conditions do the passes implement FA?","node":"concept:frame-averaging","relation":"implements"},
+      "executed": true,
+      "status": "answered",
+      "evidence_level": "reported",
+      "message": "已按独立论文返回相关边与条件，供并列比较。",
+      "subgraph": {"nodes":["bench-a:averaging-pass","bench-b:averaging-pass","concept:frame-averaging"],"edges":["bench-a:implements-averaging","bench-b:implements-averaging"]},
+      "steps": [{"edge_id":"bench-a:implements-averaging","source":"bench-a:averaging-pass","relation":"implements","target":"concept:frame-averaging","conditions":["fixed lighting"],"evidence_strength":"direct","source_ids":["bench-a"],"evidence_indices":[0]},{"edge_id":"bench-b:implements-averaging","source":"bench-b:averaging-pass","relation":"implements","target":"concept:frame-averaging","conditions":["dim lighting"],"evidence_strength":"direct","source_ids":["bench-b"],"evidence_indices":[1]}],
+      "evidence": [{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"The Amber averaging pass implemented Frame Averaging (FA) under fixed lighting."},{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"The Slate averaging pass implemented Frame Averaging (FA) under dim lighting."},{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber averaging pass"},{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate averaging pass"},{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."},{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}],
+      "comparisons": [{"node_id":"concept:frame-averaging","by_source":{"bench-a":["bench-a:implements-averaging"],"bench-b":["bench-b:implements-averaging"]}}],
+      "conflicts": [],
+      "unsupported_relations": []
+    },
+    {
+      "id": "q-gap",
+      "question": "Does the Slate trial use the Amber averaging pass?",
+      "spec": {"id":"q-gap","type":"unsupported","question":"Does the Slate trial use the Amber averaging pass?","source":"bench-b:trial","relation":"uses","target":"bench-a:averaging-pass"},
+      "executed": true,
+      "status": "insufficient_evidence",
+      "evidence_level": "unverified_or_missing",
+      "message": "材料未支持或覆盖不足，无法确定所问关系。",
+      "subgraph": {"nodes":["bench-a:averaging-pass","bench-b:trial"],"edges":[]},
+      "steps": [],
+      "evidence": [{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber averaging pass"},{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate trial"}],
+      "comparisons": [],
+      "conflicts": [],
+      "unsupported_relations": [{"source":"bench-b:trial","relation":"uses","target":"bench-a:averaging-pass","status":"材料未支持","condition":null}]
+    }
+  ]
+}

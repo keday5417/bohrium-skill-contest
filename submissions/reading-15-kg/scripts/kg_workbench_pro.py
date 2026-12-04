@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Index actual paper text, retrieve evidence, and compute directed graph queries."""
+"""Index independent papers and retrieve bounded, citable reading slices."""
+
 import argparse
-from collections import defaultdict, deque
+from collections import defaultdict
 import hashlib
-from itertools import count
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -11,58 +12,128 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 
-BUNDLE = ("corpus-manifest.json", "primary-material.json", "secondary-material.json",
+sys.dont_write_bytecode = True
+
+MANIFEST = "corpus-manifest.json"
+BUNDLE = (MANIFEST, "primary-material.json", "secondary-material.json",
           "secondary-publisher.xml", "material.json")
 ROLES = dict(zip(BUNDLE[1:4], ("primary", "secondary", "secondary")))
-FORMATS = {".json", ".xml", ".pdf", ".md", ".txt"}
+FORMATS = {".json", ".xml", ".jats", ".nxml", ".pdf", ".md", ".txt"}
+XML_FORMATS = {".xml", ".jats", ".nxml"}
+PAPERS = ("papers", "articles", "documents", "sources", "materials")
+PARAS = ("paragraphs", "body_paragraphs", "jats_paragraphs", "paragraph_index")
+NESTED_TEXT = (*PARAS, "sections", "abstract", "body", "text", "content",
+               "full_text", "fulltext", "data", "material")
 IDS = ("source_id", "paper_id", "article_id", "document_id", "paper_source_id", "source")
-PAPERS = "papers articles documents sources materials".split()
-PARAS = "paragraphs body_paragraphs jats_paragraphs paragraph_index".split()
 META = {"doi": ("doi", "DOI", "article_doi"), "title": ("title", "article_title"),
         "authors": ("authors", "author_list"), "year": ("year", "publication_year"),
-        "license": ("license", "licence", "license_id", "license_url"), "version": ("version", "article_type"),
+        "license": ("license", "licence", "license_id", "license_url"),
+        "version": ("version", "article_type"),
         "source_sha256": ("source_sha256", "sha256", "source_hash", "original_sha256")}
+INPUT_ROOT = Path("/input")
+OUTPUT_ROOT = Path("/app/output")
+INDEX_NAME, UNITS_NAME, CLOCK_NAME = "corpus_index.json", "paper_units.md", "kg_clock.json"
+GATES = ((150, "probe_and_checkpoint"), (660, "extract_and_align"),
+         (780, "query_and_audit"), (840, "deliver_and_verify"), (900, "reserve"))
+CONTROL_NAMES = {"case.json", "task.md", "result.json", INDEX_NAME, UNITS_NAME, CLOCK_NAME}
+ABBREVIATION = re.compile(r"(?P<words>(?:[^\W\d_][\w-]*[ \t]+){1,12})\((?P<short>[A-Z][A-Z0-9]{1,9})\)")
+
+
+def decode_json(raw, location):
+    def unique(pairs):
+        record = {}
+        for key, value in pairs:
+            if key in record:
+                raise ValueError(f"{location}: duplicate JSON key {key!r}")
+            record[key] = value
+        return record
+
+    value = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique)
+    # Reject non-JSON numbers and unpaired surrogate escapes as well.
+    json_text(value).encode("utf-8")
+    return value
+
 
 def read_json(path):
-    def unique(pairs):
-        result = dict(pairs)
-        if len(result) != len(pairs):
-            raise ValueError(f"Duplicate JSON key in {path}")
-        return result
-    value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique)
-    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
-    return value
+    return decode_json(path.read_bytes(), path)
+
 
 def json_text(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n"
 
-def write(path, content):
+
+def write(path, content, *, create=False):
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(content)
-        os.replace(name, path)
+        if create:
+            os.link(name, path)
+        else:
+            os.replace(name, path)
     finally:
         Path(name).unlink(missing_ok=True)
 
+
+def inside(path, root):
+    return path == root or root in path.parents
+
+
+def touches(path, root):
+    return any(inside(candidate, base)
+               for candidate in (Path(os.path.abspath(path)), path.resolve())
+               for base in (root, root.resolve()))
+
+
+def input_file(path):
+    if touches(path, OUTPUT_ROOT):
+        raise ValueError(f"Workbench/graph input points to the delivery directory: {path}")
+    return path.resolve()
+
+
 def work_directory(path):
-    path = path.resolve()
-    protected = [Path("/app/output"), Path("/input")]
-    if any(path == root or root in path.parents for root in protected + [p.resolve() for p in protected]):
+    if any(touches(path, protected) for protected in (INPUT_ROOT, OUTPUT_ROOT)):
         raise ValueError(f"Protected work directory: {path}")
-    return path
+    return path.resolve()
+
+
+def protect_targets(work, names, inputs):
+    protected = {path.resolve() for path in inputs if path is not None}
+    for name in names:
+        target = work / name
+        if target in protected or target.resolve() in protected or touches(target, OUTPUT_ROOT):
+            raise ValueError(f"Working file aliases a protected path: {target}")
+
 
 def first(row, keys):
-    return next((row[k] for k in keys if row.get(k) not in (None, "")), None)
+    return next((row[key] for key in keys if row.get(key) not in (None, "")), None)
+
 
 def flat(text):
     return " ".join(text.split())
 
-def doi(value):
-    value = re.sub(r"^(https?://(?:dx\.)?doi\.org/|doi:\s*)", "", str(value).strip(), flags=re.I)
+
+def abbreviation_forms(text):
+    for match in ABBREVIATION.finditer(text):
+        short = match["short"]
+        tokens = list(re.finditer(r"[^\s-]+", match["words"]))
+        if len(tokens) < len(short):
+            continue
+        words = tokens[-len(short):]
+        if "".join(token[0][0] for token in words).upper() == short:
+            start = match.start("words") + words[0].start()
+            yield short, text[start:match.end("words")].strip(), text[start:match.end()]
+
+
+def canonical_doi(value):
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"^(https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value.strip(), flags=re.I)
     return value.casefold() if re.fullmatch(r"10\.\d{4,9}/\S+", value) else None
+
 
 def identity(row, keys=IDS):
     value = first(row, keys)
@@ -70,351 +141,580 @@ def identity(row, keys=IDS):
         value = first(value, (*IDS, "id", "doi"))
     return value.strip() if isinstance(value, str) and value.strip() else None
 
-def meta(row):
+
+def metadata(row):
+    if not isinstance(row, dict):
+        return {}
     nested = first(row, ("metadata", "article_meta", "paper", "bibliographic"))
     row = {**nested, **row} if isinstance(nested, dict) else row
-    result = {k: first(row, names) for k, names in META.items()}
-    result["doi"] = doi(result["doi"])
-    return {k: v for k, v in result.items() if v is not None}
+    result = {key: first(row, names) for key, names in META.items()}
+    result["doi"] = canonical_doi(result["doi"])
+    return {key: value for key, value in result.items() if value is not None}
 
-def paths(value):
+
+def named_paths(value):
     if isinstance(value, dict):
-        yield from paths([v for k, v in value.items() if k not in {"metadata", "outputs"}])
+        for key, child in value.items():
+            if key not in {"metadata", "output_contract", "outputs", "output"}:
+                yield from named_paths(child)
     elif isinstance(value, list):
         for child in value:
-            yield from paths(child)
+            yield from named_paths(child)
     elif isinstance(value, str) and "\n" not in value and "://" not in value:
-        candidate = Path(value)
-        if candidate.suffix.lower() in FORMATS:
-            yield candidate
+        path = Path(value)
+        if path.suffix.lower() in FORMATS:
+            yield path
 
-def json_rows(value, group="", ctx=(None, None, None), key_id=None, aggregate=False):
+
+def json_rows(value, group="", context=(None, None, None), keyed_id=None, ignore_identity=False):
+    if isinstance(value, list):
+        for item in value:
+            yield from json_rows(item, group, context)
+        return
+    sid, doi, heading = context
     if isinstance(value, str):
-        if flat(value):
-            yield (*ctx, key_id, value.strip())
-    elif isinstance(value, list):
-        for row in value:
-            yield from json_rows(row, group, ctx)
-    elif isinstance(value, dict):
-        sid, own_doi, section = ctx
-        if not aggregate:
-            token = identity(value, (*IDS, "id") if group in PAPERS else IDS)
-            own_doi = meta(value).get("doi") or (own_doi if not token or token == sid else None)
-            sid = token or sid
-        heading = first(value, ("section", "section_title", "section_path", "heading", "title")) or section
-        ctx = sid, own_doi, " / ".join(map(str, heading)) if isinstance(heading, list) else heading
-        ids = ("paragraph_id", "jats_paragraph_id", "jats_id", "para_id", "pid")
-        pid = first(value, (*ids, "id", "@id") if group in PARAS else ids) or key_id
-        body = first(value, ("text", "paragraph_text", "content", "plain_text", "verbatim_text", "value", "paragraph"))
-        if isinstance(body, str) and flat(body) and (pid or group in PARAS):
-            yield (*ctx, str(pid) if pid is not None else None, body.strip())
-            return
-        for key, child in value.items():
-            if key in {*PAPERS, *PARAS, "sections", "abstract", "body", "text", "content", "full_text", "fulltext", "data", "material"}:
-                yield from json_rows(child, key, ctx)
-            elif group in PARAS or group in PAPERS and isinstance(child, (list, dict)):
-                owner = (key, None, ctx[2]) if group in PAPERS else ctx
-                yield from json_rows(child, group, owner, key if group in PARAS else None)
+        if value.strip() and group not in PAPERS:
+            yield sid, doi, heading, keyed_id, value.strip()
+        return
+    if not isinstance(value, dict):
+        return
+    if not ignore_identity:
+        own_sid = identity(value, (*IDS, "id") if group in PAPERS else IDS)
+        own_doi = metadata(value).get("doi")
+        if (own_sid and own_sid != sid) or (own_doi and own_doi != doi):
+            sid, doi = own_sid, own_doi
+    section = first(value, ("section", "section_title", "section_path", "heading"))
+    if section is None and group == "sections":
+        section = value.get("title")
+    if isinstance(section, list):
+        section = " / ".join(map(str, section))
+    if isinstance(section, str):
+        heading = section
+    ids = ("paragraph_id", "jats_paragraph_id", "jats_id", "para_id", "pid")
+    if group in PARAS:
+        ids += ("id", "@id")
+    paragraph_id = first(value, ids) or keyed_id
+    body = first(value, ("text", "paragraph_text", "content", "plain_text",
+                         "verbatim_text", "value", "paragraph"))
+    if isinstance(body, str) and body.strip() and (paragraph_id or group in PARAS):
+        yield sid, doi, heading, str(paragraph_id) if paragraph_id else None, body.strip()
+        return
+    for key, child in value.items():
+        if key in PAPERS and isinstance(child, (list, dict)):
+            yield from json_rows(child, key, (None, None, None))
+        elif key in NESTED_TEXT:
+            yield from json_rows(child, key, (sid, doi, heading))
+        elif group in PAPERS and isinstance(child, (list, dict)):
+            yield from json_rows(child, group, (key, None, heading))
+        elif group in PARAS and isinstance(child, (str, dict)):
+            if key not in {*IDS, *ids, "section", "section_title", "section_path",
+                           "title", "heading", *META, "metadata"}:
+                yield from json_rows(child, group, (sid, doi, heading), key)
+        elif group == "sections" and isinstance(child, (list, dict)):
+            yield from json_rows(child, "sections", (sid, doi, key))
 
-def material(path):
-    suffix = path.suffix.lower()
-    if suffix == ".xml":
-        root = ET.parse(path).getroot()
-        for element in root.iter():
-            element.tag = element.tag.rsplit("}", 1)[-1]
-        article = root if root.tag == "article" else root.find(".//article")
-        if article is None:
-            raise ValueError("No JATS article")
-        front = "./front/article-meta"
-        def walk(element, section=None):
-            if element.tag == "sec":
-                section = element.findtext("title") or section
-            if element.tag == "p":
-                yield None, None, section, element.get("id") or element.get("{http://www.w3.org/XML/1998/namespace}id"), flat("".join(element.itertext()))
-            elif element.tag not in {"sub-article", "response", "ref-list"}:
-                for child in element:
-                    yield from walk(child, section)
-        metadata = {"doi": article.findtext(f"{front}/article-id[@pub-id-type='doi']"),
-                    "title": article.findtext(f"{front}/title-group/article-title")}
-        return metadata, [row for e in article.findall(f"{front}/abstract") + article.findall("./body") for row in walk(e)]
-    if suffix == ".pdf":
+
+def xml_documents(raw):
+    root = ET.fromstring(raw)
+    for element in root.iter():
+        element.tag = element.tag.rsplit("}", 1)[-1]
+    articles = [root] if root.tag == "article" else root.findall("./article") or root.findall(".//article")
+    if not articles:
+        raise ValueError("No JATS article element")
+
+    def paragraphs(element, section):
+        if element.tag == "sec":
+            title = element.find("title")
+            if title is not None:
+                section = " / ".join(filter(None, (section, flat("".join(title.itertext())))))
+        if element.tag == "p":
+            text = "".join(element.itertext()).strip()
+            if text:
+                yield (None, None, section, element.get("id") or
+                       element.get("{http://www.w3.org/XML/1998/namespace}id"), text)
+        elif element.tag not in {"sub-article", "response", "ref-list"}:
+            for child in element:
+                yield from paragraphs(child, section)
+
+    front = "./front/article-meta"
+    for article in articles:
+        title = article.find(f"{front}/title-group/article-title")
+        details = {"doi": canonical_doi(article.findtext(f"{front}/article-id[@pub-id-type='doi']")),
+                   "title": flat("".join(title.itertext())) if title is not None else None}
+        sid = article.get("id")
+        rows = [row for element in article.findall(f"{front}/abstract") + article.findall("./body")
+                for row in paragraphs(element, "Abstract" if element.tag == "abstract" else None)]
+        yield sid, {key: value for key, value in details.items() if value}, rows
+
+
+def pdf_pages(path):
+    try:
+        output = subprocess.check_output(
+            ["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"],
+            stderr=subprocess.PIPE, timeout=45)
+        pages = output.decode("utf-8").split("\f")
+        return pages[:-1] if pages[-1] == "" else pages
+    except (OSError, subprocess.SubprocessError) as poppler_error:
         try:
             import fitz
             with fitz.open(path) as document:
-                pages = [page.get_text() for page in document]
-        except (ImportError, AttributeError, RuntimeError, ValueError, OSError):
-            cmd = ["pdftotext", "-layout", "-enc", "UTF-8", str(path), "-"]
-            pages = subprocess.check_output(cmd, stderr=subprocess.PIPE, timeout=60).decode("utf-8").split("\f")
-        return {}, [(None, None, None, f"pdf-page-{i}", text) for i, text in enumerate(pages, 1)]
-    return {}, [(None, None, None, None, block) for block in re.split(r"\n\s*\n", path.read_text(encoding="utf-8-sig"))]
+                return [page.get_text() for page in document]
+        except (ImportError, AttributeError, RuntimeError, ValueError, OSError) as fitz_error:
+            raise ValueError(f"PDF text unavailable (pdftotext: {poppler_error}; PyMuPDF: {fitz_error})") from fitz_error
+
+
+class Corpus:
+    def __init__(self):
+        self.sources = {}
+        self.by_doi = {}
+        self.by_id = defaultdict(set)
+        self.by_file = defaultdict(set)
+        self.by_slot = defaultdict(set)
+        self.warnings = []
+
+    def known(self, token, doi, path=None, slot=None):
+        choices = []
+        if doi in self.by_doi:
+            choices.append(self.by_doi[doi])
+        if path:
+            choices.extend(sorted(self.by_file[path]))
+        if slot:
+            choices.extend(sorted(self.by_slot[slot]))
+        if token and len(self.by_id[token]) == 1:
+            choices.extend(self.by_id[token])
+        return next((key for key in choices if not doi or self.sources[key].get("doi") in (None, doi)), None)
+
+    def register(self, token, details, path, *, slot=None, declared=(), bind=True):
+        doi = details.get("doi")
+        bound_paths = list(dict.fromkeys([*declared, *([path] if bind else [])]))
+        bound = {key for name in bound_paths for key in self.by_file[name]}
+        bound.update(self.by_slot[slot] if slot else ())
+        by_doi = self.by_doi.get(doi)
+        compatible = {key for key in bound if not doi or self.sources[key].get("doi") in (None, doi)}
+        key = by_doi or (next(iter(compatible)) if len(compatible) == 1 else None)
+        if key is None and not bound:
+            key = self.known(token, doi)
+            if key and slot and any(other[0] == slot[0] and other != slot and key in members
+                                    for other, members in self.by_slot.items()):
+                self.warnings.append(f"{path.name}: reused paper identifier {token!r} across independent slots.")
+                key = None
+        if key is None:
+            base = token or doi or (slot[1] if slot else path.stem)
+            key, suffix = base, 2
+            while key in self.sources:
+                key = f"{base}-{suffix}"
+                suffix += 1
+            self.sources[key] = {"source_id": key, "files": [], "paragraphs": {}}
+        if bound - {key}:
+            self.warnings.append(f"{path.name}: competing identities {sorted(bound | {key})}; kept separate.")
+        source = self.sources[key]
+        for field, value in details.items():
+            if source.setdefault(field, value) != value:
+                self.warnings.append(f"{path.name}: conflicting {field} for {key}; retained first declaration.")
+        if doi:
+            self.by_doi[doi] = key
+        for name in bound_paths:
+            self.by_file[name].add(key)
+        if slot:
+            self.by_slot[slot].add(key)
+        for label in (key, token):
+            if label:
+                self.by_id[label].add(key)
+        return key
+
+    def manifest(self, data, path):
+        entries = first(data, (*PAPERS, "corpus", "entries")) if isinstance(data, dict) else data
+        if entries is None and isinstance(data, dict):
+            entries = [data] if identity(data, (*IDS, "id")) or metadata(data).get("doi") else data
+        if isinstance(entries, dict):
+            entries = [{"id": key, **row} for key, row in entries.items() if isinstance(row, dict)]
+        if not isinstance(entries, list) or not entries:
+            raise ValueError("No paper records in corpus manifest")
+        result = []
+        for row in entries:
+            if not isinstance(row, dict):
+                self.warnings.append(f"{path.name}: skipped a non-object paper record.")
+                continue
+            files = sorted({input_file(path.parent / name) for name in named_paths(row)
+                            if name.name not in {MANIFEST, BUNDLE[-1], *CONTROL_NAMES}})
+            role = next((ROLES[name.name] for name in files if name.name in ROLES),
+                        first(row, ("role", "slot")))
+            slot = (path.parent, role) if role in ("primary", "secondary") else None
+            result.append(self.register(identity(row, (*IDS, "id")), metadata(row), path,
+                                        slot=slot, declared=files, bind=False))
+        return result
+
+    def add(self, key, path, number, paragraph_id, section, text, anchor, page=None):
+        unit = paragraph_id or (f"pdf-page-{page}" if page else f"text:{path.stem}:{number}")
+        location = {"path": str(path), "anchor_type": anchor, "page": page}
+        source = self.sources[key]
+        paragraph = source["paragraphs"].setdefault(unit, {
+            "unit_id": unit, "paragraph_id": paragraph_id, "section": section, "text": text,
+            "locations": [], "variants": []})
+        if text == paragraph["text"] and anchor == (paragraph["locations"] or [location])[0]["anchor_type"]:
+            if location not in paragraph["locations"]:
+                paragraph["locations"].append(location)
+            if paragraph["section"] is None:
+                paragraph["section"] = section
+        else:
+            variant = {**location, "text": text, "section": section}
+            if variant not in paragraph["variants"]:
+                paragraph["variants"].append(variant)
+                if any(item["path"] == str(path) for item in paragraph["locations"]):
+                    self.warnings.append(f"{key}/{unit}: repeated anchor with differing text in {path.name}.")
+
+    def rows(self, path, rows, default, *, aggregate=False, identify=False, fixed=False):
+        found = []
+        for number, (token, doi, section, paragraph_id, text) in enumerate(rows, 1):
+            key = default
+            if token or doi:
+                if default and (doi and self.sources[default].get("doi") == doi or
+                                token and default in self.by_id[token] and not doi):
+                    matched = default
+                else:
+                    matched = self.known(token, doi)
+                by_token = self.by_id[token] if token else set()
+                if matched and by_token and matched not in by_token:
+                    matched = None
+                if matched and default and fixed and matched != default:
+                    matched = None
+                if not matched and identify and not by_token:
+                    matched = self.register(token, {"doi": doi} if doi else {}, path, bind=False)
+                key = matched
+            elif aggregate and paragraph_id:
+                matches = {sid for sid, source in self.sources.items()
+                           if paragraph_id in source["paragraphs"]
+                           and any(flat(item["text"]) == flat(text)
+                                   for item in snapshots(source["paragraphs"][paragraph_id])
+                                   if item["anchor_type"] == "jats")}
+                key = next(iter(matches)) if len(matches) == 1 else None
+            if key is None:
+                self.warnings.append(f"{path.name}/{paragraph_id or number}: unassigned or conflicting paragraph excluded.")
+                continue
+            anchor = "jats" if paragraph_id else "text"
+            self.add(key, path, number, paragraph_id, section, text, anchor)
+            found.append(key)
+        return list(dict.fromkeys(found))
+
+
+def snapshots(paragraph):
+    common = {"text": paragraph["text"], "section": paragraph.get("section")}
+    return [{**loc, **common, "page": loc.get("page")} for loc in paragraph["locations"]] + [
+        {**variant, "page": variant.get("page")} for variant in paragraph.get("variants", [])]
+
+
+def discover(case, controls, requested, work):
+    found, missing = set(), []
+    for path in requested:
+        path = input_file(path)
+        if path.is_dir():
+            for item in path.rglob("*"):
+                if item.suffix.lower() in FORMATS and item.name not in CONTROL_NAMES and item.is_file():
+                    if not touches(item, OUTPUT_ROOT) and not inside(item.resolve(), work):
+                        found.add(item.resolve())
+        elif path.is_file() and path.name not in CONTROL_NAMES:
+            found.add(path)
+        elif not path.is_file():
+            missing.append(str(path))
+    bases = ([controls[0].parent] if controls[0] else []) + [
+        item if item.is_dir() else item.parent for item in requested]
+    declared = {key: value for key, value in case.items()
+                if key in {*PAPERS, "input", "inputs", "material", "artifacts", "files",
+                           "attachments", "resources", "input_artifacts"}
+                or key.startswith(("input_", "material_")) or key.endswith(("_files", "_file", "_path"))}
+    for path in named_paths(declared):
+        candidates = [base / path for base in bases]
+        match = next((base for base in candidates if not touches(base, OUTPUT_ROOT) and base.is_file()), None)
+        if match and match.name not in CONTROL_NAMES:
+            found.add(match.resolve())
+        elif path.name not in CONTROL_NAMES:
+            missing.append(str(path))
+    for parent in sorted({path.parent for path in found if path.name in BUNDLE}):
+        for name in BUNDLE:
+            item = parent / name
+            if not touches(item, OUTPUT_ROOT) and item.is_file():
+                found.add(item.resolve())
+    for manifest in sorted(path for path in found if path.name == MANIFEST):
+        try:
+            data = read_json(manifest)
+        except (OSError, ValueError):
+            continue  # Ingestion reports the original parse error.
+        for path in named_paths(data):
+            path = manifest.parent / path
+            if path.name in CONTROL_NAMES or touches(path, OUTPUT_ROOT):
+                continue
+            if path.is_file():
+                found.add(path.resolve())
+            else:
+                missing.append(str(path))
+    found.difference_update(path for path in controls if path is not None)
+    priority = {name: i for i, name in enumerate(BUNDLE)}
+    return sorted(found, key=lambda path: (priority.get(path.name, len(BUNDLE) - 2)
+                                           if path.name != BUNDLE[-1] else len(BUNDLE), path)), missing
+
+
+def ingest(corpus, path, revised):
+    raw = path.read_bytes()
+    record = {"path": str(path), "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "source_ids": []}
+    suffix, name = path.suffix.lower(), path.name
+    role = ROLES.get(name)
+    slot = (path.parent, role) if role else None
+    try:
+        if suffix == ".json":
+            data = decode_json(raw, path)
+            if name == MANIFEST:
+                record["source_ids"] = corpus.manifest(data, path)
+            else:
+                aggregate = revised and name == BUNDLE[-1]
+                partitioned = isinstance(data, dict) and any(isinstance(data.get(key), (dict, list)) for key in PAPERS)
+                root = data if isinstance(data, dict) and not (aggregate or partitioned) else {}
+                token, details = identity(root, (*IDS, "id")), metadata(root)
+                rows = iter(json_rows(data, ignore_identity=aggregate or partitioned))
+                first_row = next(rows, None)
+                if first_row is None and not (slot or corpus.by_file[path] or details.get("doi")):
+                    return record
+                if first_row is not None:
+                    rows = chain((first_row,), rows)
+                default = None if aggregate or partitioned else corpus.register(token, details, path, slot=slot)
+                record["source_ids"] = corpus.rows(path, rows, default,
+                                                   aggregate=aggregate, identify=partitioned and not aggregate,
+                                                   fixed=bool(slot or corpus.by_file[path]))
+                if not record["source_ids"] and default:
+                    record["source_ids"] = [default]
+                    record["warning"] = "No readable text attributed to this paper in this file."
+        elif suffix in XML_FORMATS:
+            docs = list(xml_documents(raw))
+            for token, details, rows in docs:
+                key = corpus.register(token, details, path, slot=slot, bind=len(docs) == 1)
+                record["source_ids"].extend(corpus.rows(path, rows, key) or [key])
+            if not any(rows for _, _, rows in docs):
+                record["warning"] = "JATS article has no readable paragraph text."
+        elif suffix == ".pdf":
+            key = corpus.register(None, {}, path)
+            record["source_ids"] = [key]
+            pages = pdf_pages(path)
+            record["physical_pages"] = len(pages)
+            record["empty_pages"] = []
+            for page, text in enumerate(pages, 1):
+                if text.strip():
+                    corpus.add(key, path, page, None, None, text.strip(), "pdf_page", page)
+                else:
+                    record["empty_pages"].append(page)
+            if not pages or len(record["empty_pages"]) == len(pages):
+                record["warning"] = "PDF has no extractable text; inspect the rendered pages if available."
+        else:
+            key = corpus.register(None, {}, path)
+            record["source_ids"] = [key]
+            for number, text in enumerate(re.split(r"\n[ \t]*\n", raw.decode("utf-8-sig")), 1):
+                if text.strip():
+                    corpus.add(key, path, number, None, None, text.strip(), "text")
+    except (ValueError, OSError, ET.ParseError) as exc:
+        record["error"] = str(exc)
+    record["source_ids"] = list(dict.fromkeys(record["source_ids"]))
+    for key in record["source_ids"]:
+        corpus.sources[key]["files"].append(str(path))
+    return record
+
 
 def index_corpus(args, work):
-    case = read_json(args.case_json) if args.case_json else {}
-    root = args.case_json.parent if args.case_json else None
-    task = args.task_md or (root / "task.md" if root else None)
-    if task is not None:
-        task.read_text(encoding="utf-8-sig")
-    controls = {p.resolve() for p in (args.case_json, task) if p}
-    inputs = args.input or [root]
-    files, missing, warnings, sources, aliases, records = set(), [], [], {}, defaultdict(set), []
-    for path in inputs:
-        if path.is_dir():
-            files.update(p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in FORMATS
-                         and work not in p.resolve().parents)
-        elif path.is_file():
-            files.add(path)
-        else:
-            missing.append(str(path))
-    inputs_named = {k: v for k, v in case.items() if k in {*PAPERS, "input", "inputs", "material",
-                    "artifacts", "files", "attachments", "resources"} or k.endswith(("_files", "_file", "_path"))}
-    bases = ([root] if root else []) + [p if p.is_dir() else p.parent for p in inputs]
-    for path in paths(inputs_named):
-        found = next((base / path for base in bases if (base / path).is_file()), None)
-        if found:
-            files.add(found)
-        else:
-            missing.append(str(path))
-    files.update(q for p in list(files) if p.name in BUNDLE for q in (p.parent / n for n in BUNDLE) if q.is_file())
-    files = {p.resolve() for p in files if p.name not in {"case.json", "task.md", "result.json"}} - controls
-    revised = any(p.name in BUNDLE[:-1] for p in files)
-    def lookup(value):
-        matches = aliases[doi(value) or value]
-        return next(iter(matches)) if len(matches) == 1 else None
-    def source(sid, metadata, path, role=None, names=()):
-        given_doi = metadata.get("doi")
-        candidates = (sid, role, path.name if path.name not in (BUNDLE[0], BUNDLE[-1]) else None)
-        key = lookup(given_doi) or next((k for k in map(lookup, candidates)
-                                       if k and (not given_doi or sources[k].get("doi") in (None, given_doi))), None)
-        if key is None:
-            base = sid or given_doi or role or path.stem
-            key = base if base not in sources else next(f"{base}-{i}" for i in count(2) if f"{base}-{i}" not in sources)
-            sources[key] = {"source_id": key, "files": [], "paragraphs": {}}
-        for k, v in metadata.items():
-            if sources[key].setdefault(k, v) != v:
-                warnings.append(f"{key}: differing {k} in {path.name}.")
-        for alias in filter(None, (key, sid, given_doi, role, *names)):
-            aliases[alias].add(key)
-        return key
-    for path in sorted(files, key=lambda p: (BUNDLE.index(p.name) if p.name in BUNDLE else len(BUNDLE), p)):
-        file = {"path": str(path), "source_ids": []}
-        records.append(file)
+    case_path = input_file(args.case_json) if args.case_json else None
+    task_path = input_file(args.task_md or case_path.parent / "task.md") if args.task_md or case_path else None
+    case = read_json(case_path) if case_path else {}
+    if not isinstance(case, dict) or not isinstance(case.get("output_contract", {}), (dict, list)):
+        raise ValueError("case.json must be an object with an object or list output_contract")
+    task = {"path": str(task_path), "available": task_path.is_file()} if task_path else None
+    if task and task["available"]:
+        raw = task_path.read_bytes()
+        raw.decode("utf-8-sig")
+        task.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
+    requested = args.input or [case_path.parent if case_path else INPUT_ROOT]
+    files, missing = discover(case, (case_path, task_path), requested, work)
+    if task and not task["available"]:
+        missing.append(str(task_path))
+    protect_targets(work, (INDEX_NAME, UNITS_NAME, CLOCK_NAME), (case_path, task_path, *files))
+    started = clock(work, args.started_at)
+    corpus, records = Corpus(), []
+    revised = any(path.name in BUNDLE[:-1] for path in files)
+    for path in files:
         try:
-            raw = path.read_bytes()
-            file.update(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
-            suffix = path.suffix.lower()
-            role, aggregate = ROLES.get(path.name), revised and path.name == BUNDLE[-1]
-            data = read_json(path) if suffix == ".json" else None
-            if path.name == BUNDLE[0]:
-                entries = first(data, (*PAPERS, "corpus", "entries")) if isinstance(data, dict) else data
-                entries = data if entries is None else entries
-                if isinstance(entries, dict):
-                    entries = [{"id": k, **row} for k, row in entries.items() if isinstance(row, dict)]
-                for row in entries:
-                    names = {p.name for p in paths(row)} - {BUNDLE[0], BUNDLE[-1]}
-                    slot = next((ROLES[n] for n in sorted(names) if n in ROLES), first(row, ("role", "slot")))
-                    file["source_ids"].append(source(identity(row, (*IDS, "id")), meta(row), path, slot, sorted(names)))
-                continue
-            metadata, rows = material(path) if data is None else (
-                data if isinstance(data, dict) else {}, json_rows(data, aggregate=aggregate))
-            default = None if aggregate else source(identity(metadata, (*IDS, "id")), meta(metadata), path, role)
-            for n, (token, row_doi, head, pid, body) in enumerate(rows, 1):
-                if not body.strip():
-                    continue
-                key = lookup(row_doi) or lookup(token)
-                if key and row_doi and (sources[key].get("doi") not in (None, row_doi) or lookup(token) not in (None, key)):
-                    warnings.append(f"{path.name}/{pid}: conflicting row identity; paragraph excluded.")
-                    continue
-                if not key and aggregate and not row_doi and pid:
-                    matches = [k for k, s in sources.items() if pid in s["paragraphs"]
-                               and flat(s["paragraphs"][pid]["text"]) == flat(body)]
-                    key = matches[0] if len(matches) == 1 else None
-                if key is None and not (token or row_doi or aggregate):
-                    key = default
-                if key is None:
-                    label = "aggregate " if aggregate else ""
-                    warnings.append(f"{path.name}/{pid}: unassigned {label}paragraph excluded.")
-                    continue
-                file["source_ids"].append(key)
-                anchor = "jats" if pid and (aggregate or role or suffix == ".xml") else "text"
-                location = {"path": str(path), "anchor_type": anchor}
-                if suffix == ".pdf":
-                    location.update(anchor_type="pdf_page", page=n)
-                pid = pid or f"text:{path.stem}:{n}"
-                paragraph = sources[key]["paragraphs"].setdefault(pid, {"paragraph_id": pid, "text": body.strip(),
-                                                                        "section": head, "locations": [], "variants": []})
-                if flat(body) != flat(paragraph["text"]):
-                    paragraph["variants"].append({**location, "text": body.strip(), "section": head})
-                elif location not in paragraph["locations"]:
-                    paragraph["locations"].append(location)
-            if default and default not in file["source_ids"]:
-                warnings.append(f"{path.name}: no readable paragraphs attributed to {default}.")
-        except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError, TypeError, AttributeError) as exc:
-            file["error"] = str(exc)
-    for file in records:
-        file["source_ids"] = list(dict.fromkeys(file["source_ids"]))
-        for key in file["source_ids"]:
-            sources[key]["files"].append(file["path"])
-    readable = sorted((s for s in sources.values() if s["paragraphs"]), key=lambda s: s["source_id"] != lookup("primary"))
-    for i, row in enumerate(readable, 1):
-        row["work_file"] = f"paper_{i}_clean.md"
-        paragraphs_md = [f"## {pid} · {p['section'] or p['locations'][0]['anchor_type']}\n\n{p['text']}"
-                         for pid, p in row["paragraphs"].items()]
-        heading = f"# {row.get('title') or row['source_id']}\n\nsource_id: {row['source_id']}"
-        write(work / row["work_file"], "\n\n".join([heading, *paragraphs_md]) + "\n")
-    if revised and len(readable) < 2:
-        warnings.append("Fewer than two independently identified papers have readable text.")
+            records.append(ingest(corpus, path, revised))
+        except OSError as exc:
+            records.append({"path": str(path), "source_ids": [], "error": str(exc)})
+    sources = list(corpus.sources.values())
+    if revised and sum(bool(source["paragraphs"]) for source in sources) < 2:
+        corpus.warnings.append("Fewer than two independently identified papers contain readable text.")
     index = {"case_id": case.get("case_id"), "output_contract": case.get("output_contract", {}),
-             "task_path": str(task.resolve()) if task else None, "revised_jats": revised,
-             "status": "indexed" if readable else "input_unavailable", "sources": list(sources.values()),
-             "files": records, "missing": sorted(set(missing)), "warnings": list(dict.fromkeys(warnings))}
-    write(work / "corpus_index.json", json_text(index))
-    return index
+             "task": task, "revised_jats": revised,
+             "status": "indexed" if any(source["paragraphs"] for source in sources) else "input_unavailable",
+             "sources": sources, "files": records, "missing": sorted(set(missing)),
+             "warnings": list(dict.fromkeys(corpus.warnings))}
+    sections = ["# Reading units"]
+    for source in sources:
+        sections.append(f"## {source['source_id']} · {source.get('title', source['source_id'])}")
+        for unit_id, row in source["paragraphs"].items():
+            variant = snapshots(row)[0]
+            location = f"physical PDF page {variant['page']}" if variant["page"] else variant["anchor_type"]
+            sections.append(f"### {unit_id} · {row.get('section') or location}\n\n{row['text']}")
+    write(work / UNITS_NAME, "\n\n".join(sections) + "\n")
+    write(work / INDEX_NAME, json_text(index))
+    contract = index["output_contract"]
+    return {"case_id": index["case_id"], "status": index["status"], "task": task,
+            "output_contract_keys": list(contract) if isinstance(contract, dict) else None,
+            "index": str(work / INDEX_NAME), "reading_units": str(work / UNITS_NAME),
+            "sources": [{key: source[key] for key in ("source_id", "doi", "title") if key in source}
+                        | {"units": len(source["paragraphs"])} for source in sources],
+            "missing": index["missing"], "warnings": index["warnings"][:12],
+            "warning_count": len(index["warnings"]),
+            "file_issues": [record for record in records if "error" in record or "warning" in record],
+            "clock": clock_status(started)}
 
-def source_ids(row):
-    return {r["source_id"] for r in row.get("evidence", []) if isinstance(r.get("source_id"), str)}
 
-def graph_analysis(graph, specs, standard):
-    nodes, edges = ({r["id"]: r for r in graph.get(k, [])} for k in ("nodes", "edges"))
-    if len(nodes) != len(graph.get("nodes", [])) or len(edges) != len(graph.get("edges", [])):
-        raise ValueError("Graph record IDs must be unique")
-    adjacent, neighbors, provenance, degree = defaultdict(list), defaultdict(set), defaultdict(set), defaultdict(int)
-    for eid, edge in sorted(edges.items()):
-        u, v = edge.get("source"), edge.get("target")
-        if u not in nodes or v not in nodes:
-            raise ValueError(f"{eid}: unknown edge endpoint")
-        adjacent[u].append(eid)
-        neighbors[u].add(v)
-        neighbors[v].add(u)
-        degree[u] += 1
-        degree[v] += 1
-        for node in (u, v):
-            provenance[node].update(source_ids(edge))
-    nx = None
-    if not standard:
+def clock(work, started_at=None):
+    path = work / CLOCK_NAME
+    protect_targets(work, (CLOCK_NAME,), ())
+    if not path.exists():
+        start = time.time() if started_at is None else started_at
+        if not 0 < start <= time.time():
+            raise ValueError("--started-at must be a past or current Unix timestamp")
+        work.mkdir(parents=True, exist_ok=True)
         try:
-            import networkx as nx
-        except ImportError:
+            write(path, json_text({"started_at": start}), create=True)
+        except FileExistsError:
             pass
-    if nx:
-        net = nx.MultiDiGraph()
-        net.add_nodes_from(nodes)
-        net.add_edges_from((e["source"], e["target"], k) for k, e in edges.items())
-        components, centrality = list(nx.weakly_connected_components(net)), nx.degree_centrality(net)
-    else:
-        centrality = {n: (degree[n] / (len(nodes) - 1) if len(nodes) > 1 else 1) for n in nodes}
-        remaining, components = set(nodes), []
-        while remaining:
-            seed = min(remaining)
-            stack, seen = [seed], {seed}
-            while stack:
-                found = neighbors[stack.pop()] - seen
-                seen.update(found)
-                stack.extend(found)
-            components.append(seen)
-            remaining -= seen
-    bridges = {n: sorted(ids) for n, ids in sorted(provenance.items()) if len(ids) > 1}
-    reviewed = {d.get("node_id") or d.get("into_id") for d in graph.get("merge_decisions", [])
-                if d.get("scope") in ("concept", "same_object") and len(source_ids(d)) > 1}
-    def execute(spec):
-        kind = spec.get("type")
-        start, end = spec.get("node", spec.get("source")), spec.get("target")
-        selected, hits, conflicts = [], set(), []
-        eligible = {k for k, e in edges.items() if (not spec.get("relation") or e.get("type") == spec["relation"])
-                    and (not spec.get("condition") or spec["condition"] in e.get("conditions", []))
-                    and (not spec.get("source_id") or spec["source_id"] in source_ids(e))}
-        direction, depth = spec.get("direction", "out"), spec.get("max_depth", len(nodes))
-        valid = True
-        if kind == "neighbors" and start in nodes and direction in ("out", "in", "both"):
-            selected = [k for k in sorted(eligible) if (direction != "in" and edges[k]["source"] == start)
-                        or (direction != "out" and edges[k]["target"] == start)]
-        elif kind == "path" and start in nodes and end in nodes and type(depth) is int and depth >= 1:
-            pending, visited = deque([(start, [])]), {start}
-            while pending:
-                node, path = pending.popleft()
-                if node == end:
-                    selected, hits = path, {end}
-                    break
-                if len(path) == depth:
-                    continue
-                for eid in adjacent[node]:
-                    target = edges[eid]["target"]
-                    if eid in eligible and target not in visited:
-                        visited.add(target)
-                        pending.append((target, path + [eid]))
-        elif kind == "cross_paper_shared":
-            hits = {n for n in bridges.keys() & reviewed if not spec.get("entity_type") or nodes[n].get("type") == spec["entity_type"]}
-            selected = [k for k in sorted(eligible) if hits.intersection((edges[k]["source"], edges[k]["target"]))]
-        elif kind == "conflicts":
-            conflicts = [c for c in graph.get("conflicts", []) if (not start or start in c.get("nodes", []))
-                         and (not spec.get("source_id") or spec["source_id"] in source_ids(c))]
-            hits = {n for c in conflicts for n in c.get("nodes", []) if n in nodes}
-            selected = list(dict.fromkeys(k for c in conflicts for k in c.get("edges", []) if k in eligible))
-        else:
-            valid = False
-        links = [edges[k] for k in selected]
-        hits.update(e[k] for e in links for k in ("source", "target"))
-        records = [*links, *(nodes[n] for n in sorted(hits)), *conflicts]
-        evidence = {json.dumps(r, sort_keys=True): r for row in records for r in row.get("evidence", [])}
-        levels = {r.get("evidence_level") for r in records}
-        level = "unverified_or_missing"
-        if evidence and level not in levels and all(e.get("evidence") for e in links):
-            level = "inference" if kind == "path" and len(links) > 1 or "inference" in levels else "observed_fact"
-        status = "unanswerable" if not valid else "insufficient_evidence" if level == "unverified_or_missing" else "answered"
-        return {"id": spec.get("id"), "question": spec.get("question"), "spec": spec, "executed": valid,
-                "status": status, "evidence_level": level, "subgraph": {"nodes": sorted(hits), "edges": selected},
-                "evidence": list(evidence.values()), "conflicts": conflicts}
-    return {"backend": "networkx" if nx else "stdlib", "counts": {"nodes": len(nodes), "edges": len(edges)},
-            "degree_centrality": centrality, "weak_components": sorted(map(sorted, components)),
-            "cross_paper_bridges": bridges, "queries": [execute(spec) for spec in specs]}
+    return read_json(input_file(path))["started_at"]
 
-def graphml(graph):
-    root = ET.Element("graphml", xmlns="http://graphml.graphdrawing.org/xmlns")
-    ET.SubElement(root, "key", {"id": "record", "for": "all", "attr.name": "record", "attr.type": "string"})
-    target = ET.SubElement(root, "graph", edgedefault="directed")
-    ids = {row["id"]: f"n{i}" for i, row in enumerate(graph.get("nodes", []), 1)}
-    for group, element in (("nodes", "node"), ("edges", "edge")):
-        for i, row in enumerate(graph.get(group, []), 1):
-            attrs = {"id": ids[row["id"]]} if element == "node" else {
-                "id": f"e{i}", "source": ids[row["source"]], "target": ids[row["target"]]}
-            child = ET.SubElement(target, element, attrs)
-            ET.SubElement(child, "data", key="record").text = json.dumps(row, ensure_ascii=False)
-    return ET.tostring(root, encoding="unicode") + "\n"
+
+def clock_status(started):
+    elapsed = max(0, time.time() - started)
+    stage, deadline = next(((label, limit) for limit, label in GATES if elapsed <= limit),
+                           ("budget_exhausted", 900))
+    return {"elapsed_s": round(elapsed, 3), "stage": stage, "stage_deadline_s": deadline,
+            "remaining_s": round(max(0, 900 - elapsed), 3),
+            "gates_s": {label: limit for limit, label in GATES}}
+
+
+def selected_units(index, args):
+    for source in index["sources"]:
+        sid = source["source_id"]
+        if args.source and args.source != sid:
+            continue
+        for unit, row in source["paragraphs"].items():
+            if args.get and (sid, unit) != tuple(args.get):
+                continue
+            yield sid, unit, row
+
+
+def close_match(path, selected):
+    return selected in (path, Path(path).name)
+
+
+def bounds(value):
+    match = re.fullmatch(r"([1-9]\d*)(?:[:-]([1-9]\d*))?", value)
+    if not match:
+        raise argparse.ArgumentTypeError("use a positive unit number or inclusive START:END")
+    start, stop = int(match[1]), int(match[2] or match[1])
+    if start > stop:
+        raise argparse.ArgumentTypeError("range start must not exceed range end")
+    return start, stop
+
+
+def sliced(index, args):
+    needle = re.compile(re.escape(args.grep), re.IGNORECASE) if args.grep else None
+    matches = []
+    for sid, unit, row in selected_units(index, args):
+        versions = snapshots(row)
+        for version, entry in enumerate(versions, 1):
+            if args.section and args.section.casefold() not in (entry["section"] or "").casefold():
+                continue
+            if args.path and not close_match(entry["path"], args.path):
+                continue
+            if args.variant and version != args.variant:
+                continue
+            hit = needle.search(entry["text"]) if needle else None
+            if needle and not hit:
+                continue
+            matches.append((sid, unit, entry, version, versions, hit.start() if hit else None))
+            break
+    start, stop = args.range or (1, 6)
+    units, remaining = [], args.max_chars
+    for sid, unit, entry, version, versions, hit in matches[start - 1:stop]:
+        if remaining <= 0:
+            break
+        text = entry["text"]
+        offset = args.offset if args.offset is not None else max(0, hit - min(160, remaining // 2)) if hit is not None else 0
+        excerpt = text[offset:offset + remaining]
+        units.append({"source_id": sid, "unit_id": unit,
+                      "paragraph_id": unit if entry["anchor_type"] == "jats" else None,
+                      "anchor_type": entry["anchor_type"], "page": entry["page"], "section": entry["section"],
+                      "path": entry["path"], "variant": version, "variant_count": len(versions),
+                      "text": excerpt, "offset": offset, "text_chars": len(text),
+                      "next_text_offset": offset + len(excerpt) if offset + len(excerpt) < len(text) else None})
+        remaining -= len(excerpt)
+    if args.get and not matches:
+        raise ValueError(f"No matching unit: {'/'.join(args.get)}")
+    next_start = start + len(units)
+    return {"matches": len(matches), "range": [start, stop], "units": units,
+            "next_start": next_start if next_start <= len(matches) else None}
+
+
+def alias_candidates(index, args):
+    forms = defaultdict(dict)
+    for sid, unit, row in selected_units(index, args):
+        for entry in snapshots(row):
+            for short, expansion, quote in abbreviation_forms(entry["text"]):
+                citation = {"source_id": sid, "page": entry["page"], "path": entry["path"], "quote": quote}
+                citation["paragraph_id" if entry["anchor_type"] == "jats" else "unit_id"] = unit
+                forms[short].setdefault((sid, flat(expansion).casefold()), {"expansion": expansion, **citation})
+    rows = []
+    for short, found in sorted(forms.items()):
+        source_ids = {key[0] for key in found}
+        expansions = {key[1] for key in found}
+        kind = "homonym_candidate" if len(expansions) > 1 else "shared_expansion_candidate" if len(source_ids) > 1 else "local_alias"
+        if not args.grep or args.grep.casefold() in short.casefold() or any(
+                args.grep.casefold() in key[1] for key in found):
+            rows.append({"surface_form": short, "kind": kind, "occurrences": list(found.values())})
+    start, stop = args.range or (1, 8)
+    return {"matches": len(rows), "range": [start, stop], "candidates": rows[start - 1:stop]}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag in ("case-json", "task-md", "work-dir", "index", "analyze-graph", "queries"):
+    parser.add_argument("mode", nargs="?", choices=("probe", "index", "clock", "read", "candidates"))
+    for flag in ("work-dir", "case-json", "task-md", "index"):
         parser.add_argument("--" + flag, type=Path)
     parser.add_argument("--input", nargs="+", type=Path)
-    parser.add_argument("--get", nargs=2, metavar=("SOURCE_ID", "PARAGRAPH_ID"))
-    parser.add_argument("--stdlib", action="store_true", help="Force standard-library graph analysis")
+    parser.add_argument("--started-at", type=float)
+    parser.add_argument("--get", nargs=2, metavar=("SOURCE_ID", "UNIT_ID"))
+    parser.add_argument("--source")
+    parser.add_argument("--section")
+    parser.add_argument("--grep", help="Case-insensitive literal text")
+    parser.add_argument("--range", type=bounds)
+    parser.add_argument("--path", help="Select a textual rendition by source path or filename")
+    parser.add_argument("--variant", type=int)
+    parser.add_argument("--offset", type=int)
+    parser.add_argument("--max-chars", type=int, default=8000)
     args = parser.parse_args()
+    mode = args.mode or ("read" if args.get or args.index else "probe")
+    local = bool(args.case_json or args.input or args.index)
     try:
-        harbor = not any((args.case_json, args.input, args.index, args.analyze_graph))
-        work = work_directory(args.work_dir or Path("/app/work" if harbor else "work"))
-        if args.index is None:
-            work.mkdir(parents=True, exist_ok=True)
-        if args.analyze_graph:
-            graph = read_json(args.analyze_graph)
-            specs = read_json(args.queries) if args.queries else graph.get("query_specs", [])
-            analysis = graph_analysis(graph, specs, args.stdlib)
-            write(work / "knowledge_graph.graphml", graphml(graph))
-            write(work / "graph_analysis.json", json_text(analysis))
-            stdout = {k: analysis[k] for k in ("backend", "counts")}
-        elif args.index:
-            sources = {s["source_id"]: s for s in read_json(args.index)["sources"]}
-            sid, pid = args.get
-            stdout = {"source_id": sid, **sources[sid]["paragraphs"][pid]}
+        work = work_directory(args.work_dir or Path("work" if local else "/app/work"))
+        if mode in {"probe", "index"}:
+            if not local:
+                args.case_json = INPUT_ROOT / "case.json"
+            report = index_corpus(args, work)
+        elif mode == "clock":
+            report = clock_status(clock(work, args.started_at))
         else:
-            args.case_json = Path("/input/case.json") if harbor else args.case_json
-            index = index_corpus(args, work)
-            stdout = {"status": index["status"], "sources": [s["source_id"] for s in index["sources"]],
-                      "missing": index["missing"], "warnings": index["warnings"],
-                      "file_errors": [f for f in index["files"] if "error" in f]}
-        print(json_text(stdout), end="")
+            if args.max_chars < 1 or args.offset is not None and args.offset < 0 or args.variant is not None and args.variant < 1:
+                raise ValueError("Use positive --max-chars/--variant and nonnegative --offset")
+            index = read_json(input_file(args.index or work / INDEX_NAME))
+            report = sliced(index, args) if mode == "read" else alias_candidates(index, args)
+        print(json_text(report), end="")
         return 0
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
         print(json_text({"status": "error", "errors": [str(exc)]}), end="", file=sys.stderr)
         return 1
+
 
 if __name__ == "__main__":
     sys.exit(main())

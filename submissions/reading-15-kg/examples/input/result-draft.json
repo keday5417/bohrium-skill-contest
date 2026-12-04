@@ -1,0 +1,41 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "case_id": "illustrative-amber-slate",
+  "status": "success",
+  "graph_path": "graph.json",
+  "answer_scope": "Frame averaging implementations and the separate uses of RSC.",
+  "sources": [
+    {
+      "source_id": "bench-a",
+      "doi": "10.0000/example.amber",
+      "file": "primary-material.json"
+    },
+    {
+      "source_id": "bench-b",
+      "doi": "10.0000/example.slate",
+      "file": "secondary-material.json"
+    }
+  ],
+  "uncertainty": [
+    "The notes do not establish use of the Amber averaging pass in the Slate trial."
+  ],
+  "change_records": [
+    {
+      "action": "align",
+      "node_id": "concept:frame-averaging",
+      "reason": "Shared definition"
+    },
+    {
+      "action": "keep_separate",
+      "nodes": [
+        "bench-a:rsc",
+        "bench-b:rsc"
+      ],
+      "reason": "Different expansions"
+    }
+  ],
+  "custom_extra": {
+    "reviewer": "demonstration",
+    "scope": "FA and RSC"
+  }
+}

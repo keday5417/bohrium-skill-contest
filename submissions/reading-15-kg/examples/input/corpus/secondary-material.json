@@ -1,0 +1,27 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "source_id": "bench-b",
+  "doi": "10.0000/example.slate",
+  "title": "Slate camera notes",
+  "authors": [
+    "B. Alder"
+  ],
+  "license": "CC0-1.0",
+  "paragraphs": [
+    {
+      "paragraph_id": "p1",
+      "section": "Methods",
+      "text": "The Slate trial used the Slate averaging pass under dim lighting."
+    },
+    {
+      "paragraph_id": "p2",
+      "section": "Methods",
+      "text": "The Slate averaging pass implemented Frame Averaging (FA) under dim lighting. Frame Averaging (FA) combines consecutive camera frames."
+    },
+    {
+      "paragraph_id": "p3",
+      "section": "Methods",
+      "text": "Reference Scale Calibration (RSC) aligned the Slate trial scale."
+    }
+  ]
+}

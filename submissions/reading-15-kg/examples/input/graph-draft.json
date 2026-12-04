@@ -1,0 +1,24 @@
+{
+  "example_notice": "示例 / Illustrative Example",
+  "case_id": "illustrative-amber-slate",
+  "nodes": [
+    {"id":"concept:frame-averaging","label":"Frame Averaging","type":"method","scope":"concept","aliases":["FA"],"evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."},{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]},
+    {"id":"bench-a:trial","label":"Amber trial","type":"experiment","scope":"paper_instance","evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber trial"}]},
+    {"id":"bench-a:averaging-pass","label":"Amber averaging pass","type":"method_instance","scope":"paper_instance","evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"Amber averaging pass"}]},
+    {"id":"bench-a:rsc","label":"Residual Signal Check","type":"method","scope":"concept","aliases":["RSC"],"evidence":[{"source_id":"bench-a","paragraph_id":"p3","page":null,"quote":"Residual Signal Check (RSC)"}]},
+    {"id":"bench-b:trial","label":"Slate trial","type":"experiment","scope":"paper_instance","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate trial"}]},
+    {"id":"bench-b:averaging-pass","label":"Slate averaging pass","type":"method_instance","scope":"paper_instance","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"Slate averaging pass"}]},
+    {"id":"bench-b:rsc","label":"Reference Scale Calibration","type":"method","scope":"concept","aliases":["RSC"],"evidence":[{"source_id":"bench-b","paragraph_id":"p3","page":null,"quote":"Reference Scale Calibration (RSC)"}]}
+  ],
+  "edges": [
+    {"id":"bench-a:uses-averaging","source":"bench-a:trial","relation":"uses","target":"bench-a:averaging-pass","direction":"source_to_target","conditions":["fixed lighting"],"evidence_strength":"direct","witness":{"source_form":"Amber trial","predicate":"used","target_form":"Amber averaging pass"},"evidence":[{"source_id":"bench-a","paragraph_id":"p1","page":null,"quote":"The Amber trial used the Amber averaging pass under fixed lighting."}]},
+    {"id":"bench-a:implements-averaging","source":"bench-a:averaging-pass","relation":"implements","target":"concept:frame-averaging","direction":"source_to_target","conditions":["fixed lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"The Amber averaging pass implemented Frame Averaging (FA) under fixed lighting."}]},
+    {"id":"bench-b:uses-averaging","source":"bench-b:trial","relation":"uses","target":"bench-b:averaging-pass","direction":"source_to_target","conditions":["dim lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-b","paragraph_id":"p1","page":null,"quote":"The Slate trial used the Slate averaging pass under dim lighting."}]},
+    {"id":"bench-b:implements-averaging","source":"bench-b:averaging-pass","relation":"implements","target":"concept:frame-averaging","direction":"source_to_target","conditions":["dim lighting"],"evidence_strength":"direct","evidence":[{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"The Slate averaging pass implemented Frame Averaging (FA) under dim lighting."}]}
+  ],
+  "merges": [
+    {"id":"align-fa","decision":"merge","node_id":"concept:frame-averaging","scope":"concept","basis":"shared_definition","reason":"Both notes define the operation as combining consecutive camera frames.","members":[{"source_id":"bench-a","entity_id":"bench-a:frame-averaging","surface_form":"Frame Averaging","scope":"concept","evidence":[{"source_id":"bench-a","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]},{"source_id":"bench-b","entity_id":"bench-b:frame-averaging","surface_form":"Frame Averaging","scope":"concept","evidence":[{"source_id":"bench-b","paragraph_id":"p2","page":null,"quote":"Frame Averaging (FA) combines consecutive camera frames."}]}]},
+    {"id":"separate-rsc","decision":"keep_separate","node_ids":["bench-a:rsc","bench-b:rsc"],"reason":"The same abbreviation expands to a signal check and to a scale calibration.","members":[{"source_id":"bench-a","entity_id":"bench-a:rsc","surface_form":"RSC","scope":"concept","evidence":[{"source_id":"bench-a","paragraph_id":"p3","page":null,"quote":"Residual Signal Check (RSC)"}]},{"source_id":"bench-b","entity_id":"bench-b:rsc","surface_form":"RSC","scope":"concept","evidence":[{"source_id":"bench-b","paragraph_id":"p3","page":null,"quote":"Reference Scale Calibration (RSC)"}]}]}
+  ],
+  "conflicts": []
+}

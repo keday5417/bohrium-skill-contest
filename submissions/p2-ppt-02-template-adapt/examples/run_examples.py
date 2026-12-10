@@ -1,0 +1,630 @@
+#!/usr/bin/env python3
+"""Illustrative Example. Generate every fixture and verification artifact under /tmp/p02_example_test."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+from shutil import copyfile
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+SKILL = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SKILL / "scripts"))
+sys.dont_write_bytecode = True
+
+from assets import from_blob
+from casework import fingerprint, read_json, write_json
+from content import notes_content, read_starter
+from opc import NS, PPT_TYPE, RID, Deck, Package, add, bounds, node, paragraphs, placeholder, xml
+from writer import (attach_notes, insets, notes_master, picture, scheme, table_frame, textbox,
+                    transform, tree_for)
+
+
+ROOT = Path("/tmp/p02_example_test")
+LOG = ROOT / "commands.jsonl"
+BASE = "ppt/presentation.xml"
+MASTER = "ppt/slideMasters/slideMaster1.xml"
+THEME = "ppt/theme/theme1.xml"
+LABEL = "Illustrative Example"
+STARTER_TEXT = (
+    ("Recovery under two treatments", "Illustrative Example · 24 samples"),
+    ("Estimation design", "Random assignment, n = 12 per arm.\nSignal preserved at 16.25 units."),
+    ("Figure 2. Recovery profile", "Recovery rises from 18.4% to 21.7%."),
+    ("Table 1. Batch recovery", "Keep the baseline 0.00 and factor 1.25."),
+    ("Figure S2. Interpretation", "Three-point difference, interval [1.1, 5.5]."),
+)
+
+
+def png(width=640, height=320):
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload
+                + struct.pack(">I", zlib.crc32(tag + payload)))
+    lines = []
+    for y in range(height):
+        row = bytearray(b"\x00")
+        for x in range(width):
+            bar = (width // 5 < x < width // 3 and height * 3 // 5 < y < height * 4 // 5
+                   or width * 2 // 5 < x < width * 8 // 15 and height * 2 // 5 < y < height * 4 // 5
+                   or width * 3 // 5 < x < width * 11 // 15 and height // 4 < y < height * 4 // 5)
+            rgb = (28, 104, 121) if bar else (41, 53, 68) if (
+                y == height * 4 // 5 or x == width // 8
+            ) else (245, 249, 251)
+            row.extend(rgb)
+        lines.append(row)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"".join(lines))) + chunk(b"IEND", b""))
+
+
+def theme(mark, accent, face, east):
+    root = node("a:theme", name=mark)
+    elem = add(root, "a:themeElements")
+    colors = dict(dk1="14242F", lt1="FFFFFF", dk2="304756", lt2="EEF5F6", accent1=accent, accent2="244F88",
+                  accent3="925B2F", accent4="426D61", accent5="6E5376", accent6="377986", hlink="274B7C", folHlink="795383")
+    palette = add(elem, "a:clrScheme", name=mark)
+    for key, value in colors.items():
+        add(add(palette, f"a:{key}"), "a:srgbClr", val=value)
+    fonts = add(elem, "a:fontScheme", name=mark)
+    for name in ("majorFont", "minorFont"):
+        item = add(fonts, f"a:{name}")
+        add(item, "a:latin", typeface=face)
+        add(item, "a:ea", typeface="")
+        add(item, "a:cs", typeface="")
+        add(item, "a:font", script="Hans", typeface=east)
+        add(item, "a:font", script="Hant", typeface=east)
+    styles = add(elem, "a:fmtScheme", name=mark)
+    fill, lines = add(styles, "a:fillStyleLst"), add(styles, "a:lnStyleLst")
+    effects, backgrounds = add(styles, "a:effectStyleLst"), add(styles, "a:bgFillStyleLst")
+    for weight in (6350, 12700, 19050):
+        scheme(fill, "phClr")
+        line = add(lines, "a:ln", w=weight, cap="flat", cmpd="sng", algn="ctr")
+        scheme(line, "phClr")
+        add(line, "a:prstDash", val="solid")
+        add(add(effects, "a:effectStyle"), "a:effectLst")
+        scheme(backgrounds, "phClr")
+    return xml(root)
+
+
+def ph_shape(tree, ident, kind, idx, box, sample, nominal, role, *, color="tx1"):
+    attrs = {"type": kind, "idx": str(idx)} if idx is not None else {"type": kind}
+    ph = {"attrs": attrs, "box": None}
+    return textbox(tree, ident, kind, box, ph, [sample], nominal, role, {},
+                   (91440, 45720, 91440, 45720), "en-US", color=color)
+
+
+def make_template(path, *, legacy=False, sparse=False, latin="Helvetica", east="Hiragino Sans GB"):
+    mark = "Legacy Lab Brand" if legacy else "P02 Research Symposium"
+    width, height = (9144000, 6858000) if legacy else (12192000, 6858000)
+    accent = "993544" if legacy else "146D78"
+    package = Package()
+    package.connect("", "officeDocument", BASE)
+    pres = node("p:presentation")
+    master_ids = add(pres, "p:sldMasterIdLst")
+    add(master_ids, "p:sldMasterId", id=2147483648).set(RID, package.connect(BASE, "slideMaster", MASTER))
+    add(pres, "p:sldSz", cx=width, cy=height)
+    add(pres, "p:notesSz", cx=6858000, cy=9144000)
+    add(pres, "p:defaultTextStyle")
+    package.put(BASE, xml(pres), PPT_TYPE + "presentation.main+xml")
+    package.put(THEME, theme(mark, accent, latin, east), "application/vnd.openxmlformats-officedocument.theme+xml")
+    master = node("p:sldMaster")
+    tree = tree_for(master, mark)
+    title = (width * (8 if legacy else 7) // 100, 650000, width * 85 // 100, 960000)
+    body = (width * 7 // 100, 1930000, width * 86 // 100, 3960000)
+    footer = (width * 7 // 100, 6300000, width * 61 // 100, 390000)
+    number = (width * 88 // 100, 6300000, width * 5 // 100, 390000)
+    rule = add(tree, "p:sp")
+    nv = add(rule, "p:nvSpPr")
+    add(nv, "p:cNvPr", id=2, name=f"{mark} Divider")
+    add(nv, "p:cNvSpPr")
+    add(nv, "p:nvPr")
+    props = add(rule, "p:spPr")
+    transform(props, (width * 7 // 100, 6190000, width * 86 // 100, 16000))
+    add(add(props, "a:prstGeom", prst="rect"), "a:avLst")
+    scheme(props, "accent1")
+    if not sparse:
+        ph_shape(tree, 3, "title", None, title, "", 32, "title", color="accent1")
+        ph_shape(tree, 4, "body", 1, body, "", 21, "body")
+        ph_shape(tree, 5, "ftr", 12, footer, mark, 11, "footer", color="tx2")
+        ph_shape(tree, 6, "sldNum", 13, number, "", 11, "number", color="tx2")
+    mapping = dict(bg1="lt1", tx1="dk1", bg2="lt2", tx2="dk2")
+    mapping.update({key: key for key in ("accent1", "accent2", "accent3", "accent4", "accent5",
+                                        "accent6", "hlink", "folHlink")})
+    add(master, "p:clrMap", **mapping)
+    layout_ids = add(master, "p:sldLayoutIdLst")
+    add(master, "p:hf", dt=0, ftr=1, sldNum=1)
+    styles = add(master, "p:txStyles")
+    for role, size in (("titleStyle", 32), ("bodyStyle", 21), ("otherStyle", 12)):
+        add(add(add(styles, f"p:{role}"), "a:lvl1pPr"), "a:defRPr", sz=size * 100)
+    for index, layout_kind in enumerate(("blank",) if sparse else ("title", "obj", "picTx"), 1):
+        path_layout = f"ppt/slideLayouts/slideLayout{index}.xml"
+        ident = package.connect(MASTER, "slideLayout", path_layout)
+        add(layout_ids, "p:sldLayoutId", id=2147483648 + index).set(RID, ident)
+        layout = node("p:sldLayout", type=layout_kind, preserve=1)
+        lt = tree_for(layout, f"{mark} {layout_kind}")
+        if not sparse:
+            if layout_kind == "title":
+                ph_shape(lt, 2, "ctrTitle", None, (title[0], 1750000, title[2], 1680000), "", 40, "title", color="accent1")
+                ph_shape(lt, 3, "subTitle", 1, (body[0], 3720000, body[2], 1700000), "", 23, "body")
+            elif layout_kind == "picTx":
+                ph_shape(lt, 2, "title", None, None, "", 32, "title", color="accent1")
+                ph_shape(lt, 3, "body", 1, (body[0], body[1], body[2] * 36 // 100, body[3]), "", 19, "body")
+                ph_shape(lt, 6, "pic", 2, (body[0] + body[2] * 40 // 100, body[1], body[2] * 60 // 100, body[3]),
+                         "", 18, "body")
+            else:
+                ph_shape(lt, 2, "title", None, None, "", 32, "title", color="accent1")
+                ph_shape(lt, 3, "obj", 1, None, "", 21, "body")
+            ph_shape(lt, 4, "ftr", 12, None, "", 11, "footer", color="tx2")
+            ph_shape(lt, 5, "sldNum", 13, None, "", 11, "number", color="tx2")
+        add(add(layout, "p:clrMapOvr"), "a:masterClrMapping")
+        package.put(path_layout, xml(layout), PPT_TYPE + "slideLayout+xml")
+        package.connect(path_layout, "slideMaster", MASTER)
+    package.put(MASTER, xml(master), PPT_TYPE + "slideMaster+xml")
+    package.connect(MASTER, "theme", THEME)
+    package.write(path)
+
+
+def chart_workbook(path):
+    package = Package()
+    main, sheet = "xl/workbook.xml", "xl/worksheets/sheet1.xml"
+    xmlns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    rel = package.connect(main, "worksheet", sheet)
+    book_xml = (f'<workbook xmlns="{xmlns}" xmlns:r="{NS["r"]}"><sheets>'
+                f'<sheet name="Sheet1" sheetId="1" r:id="{rel}"/></sheets></workbook>')
+    sheet_xml = (f'<worksheet xmlns="{xmlns}"><sheetData>'
+                 '<row r="1"><c r="A1" t="inlineStr"><is><t>Arm</t></is></c>'
+                 '<c r="B1" t="inlineStr"><is><t>Recovery</t></is></c></row>'
+                 '<row r="2"><c r="A2" t="inlineStr"><is><t>Control</t></is></c><c r="B2"><v>18.4</v></c></row>'
+                 '<row r="3"><c r="A3" t="inlineStr"><is><t>Treatment</t></is></c><c r="B3"><v>21.7</v></c></row>'
+                 '</sheetData></worksheet>')
+    prefix = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    package.connect("", "officeDocument", main)
+    package.put(main, book_xml.encode("utf-8"), prefix + "sheet.main+xml")
+    package.put(sheet, sheet_xml.encode("utf-8"), prefix + "worksheet+xml")
+    package.write(path)
+    return path.read_bytes()
+
+
+def add_chart(pack, slide, tree, box, workbook=None):
+    part = "ppt/charts/chart1.xml"
+    root = node("c:chartSpace")
+    chart = add(root, "c:chart")
+    plot = add(chart, "c:plotArea")
+    bars = add(plot, "c:barChart")
+    add(bars, "c:barDir", val="col")
+    add(bars, "c:grouping", val="clustered")
+    series = add(bars, "c:ser")
+    add(series, "c:idx", val=0)
+    add(series, "c:order", val=0)
+    add(add(series, "c:tx"), "c:v").text = "Recovery"
+    fill = add(add(series, "c:spPr"), "a:solidFill")
+    add(fill, "a:srgbClr", val="993544")
+    for field, value_type, column, values in (("cat", "str", "A", ("Control", "Treatment")),
+                                              ("val", "num", "B", ("18.4", "21.7"))):
+        data = add(series, f"c:{field}")
+        if workbook:
+            reference = add(data, f"c:{value_type}Ref")
+            add(reference, "c:f").text = f"Sheet1!${column}$2:${column}$3"
+            target = add(reference, f"c:{value_type}Cache")
+        else:
+            target = add(data, f"c:{value_type}Lit")
+        if value_type == "num":
+            add(target, "c:formatCode").text = "0.0"
+        add(target, "c:ptCount", val=len(values))
+        for i, value in enumerate(values):
+            add(add(target, "c:pt", idx=i), "c:v").text = value
+    for i in (113, 114):
+        add(bars, "c:axId", val=i)
+    for kind, mine, other, position in (("catAx", 113, 114, "b"), ("valAx", 114, 113, "l")):
+        axis = add(plot, f"c:{kind}")
+        add(axis, "c:axId", val=mine)
+        add(add(axis, "c:scaling"), "c:orientation", val="minMax")
+        add(axis, "c:axPos", val=position)
+        add(axis, "c:crossAx", val=other)
+        add(axis, "c:crosses", val="autoZero")
+    add(chart, "c:plotVisOnly", val=1)
+    if workbook:
+        data_part = "ppt/embeddings/recovery.xlsx"
+        pack.put(data_part, workbook, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        external = add(root, "c:externalData")
+        external.set(RID, pack.connect(part, "package", data_part))
+        add(external, "c:autoUpdate", val=0)
+    pack.put(part, xml(root), "application/vnd.openxmlformats-officedocument.drawingml.chart+xml")
+    frame = add(tree, "p:graphicFrame")
+    nv = add(frame, "p:nvGraphicFramePr")
+    add(nv, "p:cNvPr", id=4, name="Recovery chart", descr="Figure S2")
+    add(nv, "p:cNvGraphicFramePr")
+    add(nv, "p:nvPr")
+    transform(frame, box, "p")
+    data = add(add(frame, "a:graphic"), "a:graphicData", uri=NS["c"])
+    add(data, "c:chart").set(RID, pack.connect(slide, "chart", part))
+
+
+def make_starting(path, png_data, workbook=None):
+    make_template(path, legacy=True, latin="Times New Roman", east="Songti SC")
+    original = Deck(Package.read(path))
+    package, pres = original.package, original.root
+    lst = node("p:sldIdLst")
+    pres.insert(1, lst)
+    note_master, attrs = notes_master(original, package, pres)
+    for index, (title, body) in enumerate(STARTER_TEXT, 1):
+        part = f"ppt/slides/illustrative{index}.xml"
+        root = node("p:sld")
+        tree = tree_for(root, f"Old {index}")
+        background = node("p:bg")
+        scheme(add(background, "p:bgPr"), "bg1")
+        root.find("p:cSld", NS).insert(0, background)
+        name = {"attrs": {"type": "ctrTitle" if index == 1 else "title"}, "box": None}
+        textbox(tree, 2, "Old text", (700000, 700000, 7650000, 920000), name, [title], 30,
+                "title", {}, insets({}), "en-US")
+        body_ph = {"attrs": {"type": "subTitle" if index == 1 else "obj", "idx": "1"}, "box": None}
+        textbox(tree, 3, "Old body", (700000, 1750000, 7550000, 920000), body_ph, [body], 18,
+                "body", {}, insets({}), "en-US")
+        if index == 3:
+            picture(package, part, tree, 4, "Scratch image", {"blob": from_blob(png_data, "png"), "label": "Figure 2"},
+                    (2200000, 2950000, 5600000, 2650000), None)
+        if index == 4:
+            table_frame(tree, 4, "Data table", {"label": "Table 1", "rows": [
+                ["Batch", "Control", "Treatment"], ["A", "0.00", "1.25"], ["B", "18.4%", "21.7%"],
+            ]}, (1200000, 3000000, 6500000, 2400000), None, "en-US", "bg1")
+        if index == 5:
+            add_chart(package, part, tree, (1900000, 2700000, 5300000, 2850000), workbook)
+        ph_shape(tree, 5, "ftr", 12, (700000, 6300000, 5550000, 390000), "Legacy Lab Brand", 11, "footer")
+        package.put(part, xml(root), PPT_TYPE + "slide+xml")
+        package.connect(part, "slideLayout", f"ppt/slideLayouts/slideLayout{1 if index == 1 else 2}.xml")
+        add(lst, "p:sldId", id=255 + index).set(RID, package.connect(BASE, "slide", part))
+        attach_notes(package, part, index, note_master, attrs,
+                     [f"Source notes {index} · retain 0.00 / 1.25 ×", "", f"Full reason for slide {index}."], "en-US")
+    package.put(BASE, xml(pres), PPT_TYPE + "presentation.main+xml")
+    package.write(path)
+
+
+def example_contract(minimum):
+    return {"type": "object", "required": ["case_id", "status", "pptx_path", "layout_mapping_records",
+                                            "layout_fallback_records", "render_report", "evidence_map",
+                                            "uncertainty", "sources", "change_records", "comparison_note"],
+            "properties": {"case_id": {"type": "string", "minLength": 1},
+                           "status": {"enum": ["success", "partial", "failed"]},
+                           "pptx_path": {"type": "string", "const": "presentation.pptx"},
+                           "layout_mapping_records": {"type": "array", "minItems": minimum,
+                                                      "items": {"type": "object",
+                                                                "required": ["slide_id", "layout_id", "master", "theme"]}},
+                           "layout_fallback_records": {"type": "array"},
+                           "render_report": {"type": "object", "required": ["status", "tools", "pdf", "previews"]},
+                           "evidence_map": {"type": "array", "minItems": minimum},
+                           "change_records": {"type": "array", "minItems": 1},
+                           "comparison_note": {"type": "string", "minLength": 8}}}
+
+
+def folders(scenario):
+    case = ROOT / scenario / "input"
+    case.mkdir(parents=True, exist_ok=True)
+    return case, ROOT / scenario / "output", ROOT / scenario / "work"
+
+
+def run(stage, case, output, work, *args, expected=0, reason=None):
+    command = [sys.executable, "-S", str(SKILL / "scripts" / "p02.py"), stage,
+               "--input-dir", str(case), "--output-dir", str(output), "--work-dir", str(work), *args]
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    start = time.monotonic()
+    proc = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", env=env, check=False, timeout=300)
+    seconds = time.monotonic() - start
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"command": command, "exit": proc.returncode, "seconds": round(seconds, 3),
+                                 "stdout": proc.stdout, "stderr": proc.stderr}, ensure_ascii=False) + "\n")
+    if proc.returncode != expected:
+        raise AssertionError(f"{stage} returned {proc.returncode}, expected {expected}\n{proc.stdout}{proc.stderr}")
+    if reason:
+        report = read_json(work / "verify_report.json")
+        if not any(reason.casefold() in text.casefold() for text in report["errors"]):
+            raise AssertionError(f"Expected {reason!r}, actual gate errors {report['errors']}")
+    return proc
+
+
+def evidence_plan(rows):
+    return [{"evidence_id": f"e{index}", "source_id": "paper", "locator": locator,
+             "status": "observed_fact", "excerpt": excerpt} for index, (locator, excerpt) in enumerate(rows, 1)]
+
+
+def check_render(result, output):
+    report = result["render_report"]
+    tools = report["tools"]
+    assert {"soffice", "libreoffice", "pdftoppm", "pdfinfo", "pdftotext"} <= tools.keys()
+    if not (tools["soffice"] or tools["libreoffice"]):
+        assert report["status"] == "unavailable"
+        assert not report["pdf"] and not report["previews"] and not result["preview_paths"]
+        assert any(item["kind"] == "render_unavailable" for item in result["uncertainty"])
+        return
+    assert report["status"] in {"partial", "verified"}, report.get("reason")
+    assert (output / report["pdf"]["path"]).read_bytes().startswith(b"%PDF-")
+    if tools["pdfinfo"]:
+        assert report["pdf_pages"] == result["slide_count"]
+    if tools["pdftoppm"]:
+        assert len(report["previews"]) == result["slide_count"]
+        assert all((output / item["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                   for item in report["previews"])
+
+
+def material_example(png_data):
+    case, output, work = folders("materials")
+    make_template(case / "template.pptx")
+    (case / "trend.png").write_bytes(png_data)
+    (case / "trend.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320">'
+        '<rect width="640" height="320" fill="#f5f9fb"/><path d="M80 256H570M80 60V256" stroke="#293544"/>'
+        '<path d="M135 254V192H210V254 M265 254V128H340V254 M390 254V80H465V254" fill="#1c6879"/>'
+        '</svg>\n', encoding="utf-8")
+    rows = [
+        ("paper.md line 1", "Signal Recovery in a Controlled Pilot"),
+        ("paper.md line 4", "Question: Does treatment alter recovery in a controlled pilot?"),
+        ("paper.md line 7", "Two groups of 12 samples received randomly assigned conditions."),
+        ("paper.md line 10; Figure 1", "Figure 1. Recovery changed from 18.4% to 21.7%."),
+        ("paper.md line 13; Table 1", "Table 1. Control, 18.4%, and treatment, 21.7%."),
+        ("paper.md line 16", "A single batch limits generalization to other conditions."),
+    ]
+    sections = ["", "Question", "Methods", "Results", "Table", "Limitations"]
+    paper = "# " + rows[0][1] + "\n" + "".join(f"\n## {title}\n{text}\n"
+                                                   for title, (_, text) in zip(sections[1:], rows[1:]))
+    (case / "paper.md").write_text(paper, encoding="utf-8")
+    (case / "task.md").write_text(f"# {LABEL}\nAudience: Methods seminar\nExactly 6 slides. 6 minutes.\n", encoding="utf-8")
+    slides = []
+    for i, title in enumerate(("Signal Recovery in a Controlled Pilot", "Research question", "Randomized allocation",
+                                "Recovery increased in the pilot", "Arm-level measurements", "Single-batch limitation"), 1):
+        slides.append({"slide_id": f"page-{i}", "role": "cover" if i == 1 else sections[i - 1].casefold(),
+                       "title": title, "claim": rows[i - 1][1], "evidence_ids": [f"e{i}"],
+                       "notes": [f"Read the cited source, then discuss page {i}.", "数据来源见论文原文。"]})
+    slides[3]["figures"] = [{"label": "Figure 1", "caption": "Figure 1. Group recovery in the pilot",
+                              "path": "trend.svg", "fallback_path": "trend.png"}]
+    slides[4]["tables"] = [{"label": "Table 1", "rows": [["Arm", "Recovery"],
+                                                         ["Control", "18.4%"], ["Treatment", "21.7%"]]}]
+    contract = example_contract(6)
+    manifest = {"case_id": "illustrative-materials", "target_template": "template.pptx",
+                "sources": [{"path": "paper.md", "source_id": "paper", "publication_type": "illustrative_research_note"}],
+                "constraints": {"slide_count": 6, "duration_minutes": 6, "language": "zh-CN"},
+                "output_contract": contract}
+    plan = {"slides": slides, "evidence_map": evidence_plan(rows),
+            "contract_fields": {"comparison_note": f"{LABEL}: same template supplied to all pages."}}
+    write_json(case / "case.json", manifest)
+    plan_path = work / "plan.json"
+    write_json(plan_path, plan)
+    flags = ("--plan", str(plan_path))
+    for stage in ("inspect", "map-template", "adapt", "render", "verify"):
+        run(stage, case, output, work, *flags)
+    result = read_json(output / "result.json")
+    assert result["slide_count"] == 6 and sum(row["duration_seconds"] for row in result["slide_records"]) == 360
+    assert result["static_report"]["target_layout_slides"] == 6 and len(result["evidence_map"]) == 6
+    assert {item["asset_type"] for item in result["figure_records"]} == {"vector", "native_table"}
+    assert not any(item["kind"] == "figure_reference_unresolved" for item in result["uncertainty"])
+    assert all(row["notes_part"] for row in result["slide_records"])
+    expected = {row["evidence_id"]: row for row in evidence_plan(rows)}
+    for record in result["evidence_map"]:
+        assert all(record[key] == expected[record["evidence_id"]][key]
+                   for key in ("source_id", "locator", "excerpt", "status"))
+    assert [row["evidence_ids"] for row in result["page_evidence_map"]] == [[f"e{i}"] for i in range(1, 7)]
+    actual = read_starter(Deck(Package.read(output / result["pptx_path"])))
+    vector = actual[3]["visuals"][0]
+    assert vector["label"] == "Figure 1" and vector["blob"]["data"] == (case / "trend.svg").read_bytes()
+    assert vector["blob"]["fallback"]["data"] == png_data
+    assert actual[4]["visuals"][0]["rows"] == slides[4]["tables"][0]["rows"]
+    check_render(result, output)
+    # Exercise the actual continuation path independently of the fixed-count sample above.
+    dense_output, dense_work = output.parent / "output-density", work.parent / "work-density"
+    del manifest["constraints"]["slide_count"]
+    manifest["case_id"] = "illustrative-capacity"
+    (case / "task.md").write_text(f"# {LABEL}\nAudience: Methods seminar\n6 minutes.\n", encoding="utf-8")
+    write_json(case / "case.json", manifest)
+    dense = deepcopy(plan)
+    dense["slides"][2]["bullets"] = [
+        f"Illustrative preservation marker {index:02d}. Repeatability remains bounded by the laboratory batch."
+        for index in range(55)
+    ]
+    dense_plan = dense_work / "plan.json"
+    write_json(dense_plan, dense)
+    run("adapt", case, dense_output, dense_work, "--plan", str(dense_plan))
+    dense_result = read_json(dense_output / "result.json")
+    assert dense_result["slide_count"] > 6
+    assert any(row["reason"] == "continuation_at_readability_floor" for row in dense_result["layout_fallback_records"])
+    dense_deck = Deck(Package.read(dense_output / dense_result["pptx_path"]))
+    rendered_text = " ".join(text for part in dense_deck.ordered
+                             for text in dense_deck.package.root(part).itertext())
+    assert all(f"Illustrative preservation marker {index:02d}." in rendered_text for index in range(55))
+    write_json(case / "case.json", {**manifest, "case_id": "illustrative-materials",
+                                    "constraints": {**manifest["constraints"], "slide_count": 6}})
+    (case / "task.md").write_text(f"# {LABEL}\nAudience: Methods seminar\nExactly 6 slides. 6 minutes.\n", encoding="utf-8")
+    return {"slides": result["slide_count"], "density_test_slides": dense_result["slide_count"],
+            "evidence": len(result["evidence_map"]), "render": result["render_report"]["status"]}
+
+
+def migration_example(png_data):
+    case, output, work = folders("migration")
+    source = case / "starting.pptx"
+    target = case / "template.pptx"
+    workbook_path = work / "chart-source.xlsx"
+    make_starting(source, png_data, chart_workbook(workbook_path))
+    make_template(target)
+    (case / "task.md").write_text(f"# {LABEL}\nMigrate the starting deck. Exactly 5 slides.\n", encoding="utf-8")
+    write_json(case / "case.json", {
+        "case_id": "illustrative-migration", "starting_pptx": "starting.pptx", "target_template": "template.pptx",
+        "constraints": {"slide_count": 5}, "output_contract": example_contract(5),
+        "plan": {"contract_fields": {"comparison_note": "Compare all five source slide paths with the target graph."}},
+    })
+    start_hash, template_hash = fingerprint(source), fingerprint(target)
+    run("run", case, output, work)
+    result = read_json(output / "result.json")
+    prior, wanted, actual = [Deck(Package.read(path)) for path in (source, target, output / result["pptx_path"])]
+    assert result["static_report"]["target_layout_slides"] == 5
+    assert result["static_report"]["source_slides"] == 5 and result["slide_count"] == 5
+    assert prior.size != actual.size and actual.size == wanted.size
+    assert len(result["layout_mapping_records"]) == len(result["page_deviation_records"]) == 5
+    for index, (old, new, mapping) in enumerate(zip(prior.ordered, actual.ordered, result["layout_mapping_records"]), 1):
+        layout = actual.slide_layout(new)
+        assert mapping["template_inheritance"] and mapping["source_slide"] == old and mapping["slide_part"] == new
+        assert mapping["source_index"] == index
+        assert (mapping["layout_id"], mapping["master"], mapping["theme"]) == (
+            layout["layout_id"], layout["master"], layout["theme"])
+        assert all(actual.package.parts[part] == wanted.package.parts[part]
+                   for part in (layout["layout_id"], layout["master"], layout["theme"]))
+        old_notes, _ = notes_content(prior, old)
+        new_notes, _ = notes_content(actual, new)
+        assert old_notes == new_notes[:3] == [f"Source notes {index} · retain 0.00 / 1.25 ×", "",
+                                            f"Full reason for slide {index}."]
+        slide = actual.package.root(new)
+        inherited = [shape for shape in slide.findall("p:cSld/p:spTree/p:sp", NS)
+                     if placeholder(shape) and placeholder(shape).get("type") in {"title", "ctrTitle"}]
+        assert len(inherited) == 1 and bounds(inherited[0]) is None
+        title, body = STARTER_TEXT[index - 1]
+        assert paragraphs(inherited[0].find("p:txBody", NS)) == [title]
+        visible = " ".join(" ".join(slide.itertext()).split())
+        assert " ".join(body.split()) in visible
+    assert not any(b"Legacy Lab Brand" in data for data in actual.package.parts.values())
+    assert not any(b"993544" in data for name, data in actual.package.parts.items() if name.endswith(".xml"))
+    old_content, new_content = read_starter(prior), read_starter(actual)
+    asset = new_content[2]["visuals"][0]
+    assert asset["label"] == "Figure 2" and asset["blob"]["data"] == png_data
+    image_width, image_height = asset["old_box"][2:]
+    assert abs(image_width - 2 * image_height) <= 1
+    assert old_content[3]["visuals"][0]["rows"] == new_content[3]["visuals"][0]["rows"]
+    old_chart = old_content[4]["visuals"][0]["values"]
+    new_chart = new_content[4]["visuals"][0]["values"]
+    assert old_chart == new_chart and "21.7" in new_chart[0]
+    assert new_chart[1] == [fingerprint(workbook_path)["sha256"]]
+    check_render(result, output)
+    assert start_hash == fingerprint(source) and template_hash == fingerprint(target)
+    adapted_hash = fingerprint(output / result["pptx_path"])
+    run("run", case, output, work)
+    assert adapted_hash == fingerprint(output / result["pptx_path"])
+    run("verify", case, output, work)
+    return {"slides": result["slide_count"], "target_bound": result["static_report"]["target_layout_slides"],
+            "preserved_notes": 5, "preserved_text_pages": 5, "legacy_residue": 0,
+            "aspect_ratio": "2:1", "native_table": True, "native_chart": True, "embedded_workbook": True,
+            "source_emu": list(prior.size), "target_emu": list(actual.size), "byte_stable_rerun": True,
+            "render": result["render_report"]["status"]}
+
+
+def fallbacks_example():
+    case, output, work = folders("fallbacks")
+    make_template(case / "template.pptx", sparse=True, latin="P02IllustrativeMissingFamily8753",
+                  east="P02IllustrativeMissingCJK8753")
+    (case / "paper.md").write_text("# Pilot\nEvidence: 20% in the tested batch.\n", encoding="utf-8")
+    (case / "task.md").write_text(f"# {LABEL}\nExactly 1 slide.\n", encoding="utf-8")
+    write_json(case / "case.json", {
+        "case_id": "illustrative-fallback", "target_template": "template.pptx",
+        "sources": [{"path": "paper.md", "source_id": "paper"}], "output_contract": example_contract(1),
+        "constraints": {"language": "zh-CN"},
+        "plan": {"slides": [{"slide_id": "fallback", "title": "试验摘要", "claim": "Figure 9. Recovery was 20%.",
+                             "notes": "缺图时保留原文定位。", "layout_name": "Absent organizer layout",
+                             "figures": [{"label": "Figure 9", "path": "absent-figure.png"}],
+                             "evidence_ids": ["e1"]}],
+                 "evidence_map": evidence_plan([("paper.md line 2", "20% in the tested batch")]),
+                 "contract_fields": {"comparison_note": "Missing layout and image are reported."}},
+    })
+    run("run", case, output, work)
+    result = read_json(output / "result.json")
+    kinds = {item["kind"] for item in result["uncertainty"]}
+    assert result["status"] == "partial"
+    assert {"layout_fallback", "placeholder_fallback", "figure_unavailable"} <= kinds
+    assert {"font_missing", "font_probe_unavailable"} & kinds
+    assert result["layout_fallback_records"] and result["static_report"]["status"] == "passed"
+    check_render(result, output)
+    return {"status": result["status"], "issues": sorted(kinds), "fallback_records": len(result["layout_fallback_records"]),
+            "render": result["render_report"]["status"]}
+
+
+def rebind_last_to_legacy(deck, old):
+    pack, source, last = deck.package, old.package, deck.ordered[-1]
+    old_layout = old.slide_layout(old.ordered[-1])
+    legacy_master = "ppt/slideMasters/legacyMaster.xml"
+    legacy_layout = "ppt/slideLayouts/legacyLayout.xml"
+    legacy_theme = "ppt/theme/legacyTheme.xml"
+    pack.put(legacy_theme, source.parts[old_layout["theme"]], source.types[old_layout["theme"]])
+    pack.put(legacy_layout, source.parts[old_layout["layout_id"]], source.types[old_layout["layout_id"]])
+    pack.connect(legacy_layout, "slideMaster", legacy_master)
+    master = source.root(old_layout["master"])
+    layouts = master.find("p:sldLayoutIdLst", NS)
+    layouts.clear()
+    add(layouts, "p:sldLayoutId", id=2147483748).set(RID, pack.connect(legacy_master, "slideLayout", legacy_layout))
+    pack.put(legacy_master, xml(master), source.types[old_layout["master"]])
+    pack.connect(legacy_master, "theme", legacy_theme)
+    masters = deck.root.find("p:sldMasterIdLst", NS)
+    add(masters, "p:sldMasterId", id=2147483649).set(RID, pack.connect(deck.part, "slideMaster", legacy_master))
+    pack.put(deck.part, xml(deck.root), pack.types[deck.part])
+    retained = {rid: rel for rid, rel in pack.rels(last).items() if rel.kind != "slideLayout"}
+    pack.write_rels(last, retained)
+    pack.connect(last, "slideLayout", legacy_layout)
+
+
+def sentinel_examples():
+    case, baseline, _ = folders("migration")
+    source = baseline / "result.json"
+    initial = read_json(source)
+    reasons = {"old-template": "old-template residue", "image-stretch": "image aspect ratio distorted",
+               "text-overflow": "text overflow", "required-field": "missing required field comparison_note"}
+    found = {}
+    for kind, reason in reasons.items():
+        out = ROOT / "sentinels" / kind / "output"
+        work = out.parent / "work"
+        out.mkdir(parents=True, exist_ok=True)
+        result = deepcopy(initial)
+        dest = out / result["pptx_path"]
+        if kind == "required-field":
+            paths = [result["pptx_path"], result["pdf_path"], *result["preview_paths"]]
+            for path in filter(None, paths):
+                (out / path).parent.mkdir(parents=True, exist_ok=True)
+                copyfile(baseline / path, out / path)
+            result.pop("comparison_note")
+            write_json(out / "result.json", result)
+            run("verify", case, out, work, expected=1, reason=reason)
+            errors = read_json(work / "verify_report.json")["errors"]
+            assert len(errors) == 1, errors
+            found[kind] = {"exit": 1, "matched": reason}
+            continue
+        deck = Deck(Package.read(baseline / result["pptx_path"]))
+        pack = deck.package
+        if kind == "old-template":
+            old = Deck(Package.read(case / "starting.pptx"))
+            rebind_last_to_legacy(deck, old)
+            mutated = Deck(pack)
+            assert sum(mutated.slide_layout(part)["master"] == MASTER for part in mutated.ordered) == 4
+        elif kind == "image-stretch":
+            part = deck.ordered[2]
+            tree = pack.root(part)
+            ext = tree.find(".//p:pic/p:spPr/a:xfrm/a:ext", NS)
+            ext.set("cx", str(int(ext.get("cx")) // 2))
+            pack.parts[part] = xml(tree)
+        elif kind == "text-overflow":
+            part = deck.ordered[-1]
+            tree = pack.root(part)
+            body = next(shape for shape in tree.findall("p:cSld/p:spTree/p:sp", NS)
+                        if "|body|" in shape.find("./*/p:cNvPr", NS).get("name"))
+            body.find(".//a:t", NS).text = "REPEATED DEGRADED TEXT 001 " * 900
+            pack.parts[part] = xml(tree)
+        pack.write(dest)
+        result["artifacts"]["pptx"].update(fingerprint(dest))
+        # Detach render previews from this intentionally mutated specimen.
+        result["render_report"] = {"status": "not_run", "previews": [], "pdf": None, "tools": {}}
+        result["artifacts"].pop("pdf", None)
+        result["artifacts"]["previews"] = []
+        result.update(pdf_path=None, preview_paths=[])
+        result["status"] = "partial"
+        write_json(out / "result.json", result)
+        run("verify", case, out, work, expected=1, reason=reason)
+        found[kind] = {"exit": 1, "matched": reason}
+    return found
+
+
+def main():
+    ROOT.mkdir(parents=True, exist_ok=True)
+    LOG.write_text("", encoding="utf-8")
+    image = png()
+    results = {"label": LABEL, "materials": material_example(image), "migration": migration_example(image),
+               "fallbacks": fallbacks_example(), "negative_sentinels": sentinel_examples()}
+    write_json(ROOT / "summary.json", results)
+    print(json.dumps(results, ensure_ascii=False, indent=2))
+    print(f"{LABEL} | 4 scenarios passed | {ROOT / 'summary.json'}")
+
+
+if __name__ == "__main__":
+    main()
+
